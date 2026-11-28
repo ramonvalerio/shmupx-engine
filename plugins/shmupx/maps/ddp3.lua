@@ -1,5 +1,7 @@
 -- DoDonPachi Dai-Ou-Jou (Cave/AMI, PGM, ddp3). Endereços achados com partidas automáticas no ShmupX
 -- Engine e conferidos com a tela (placar 16880 ... 251770) e com as trocas de fase (vidas infinitas).
+-- Estado inicial ranked: states/ddp3/shmupx_ranked.sta (ficha no quadro 2400, salvo no título com
+-- CREDITS 1).
 return {
 	cpu = ":maincpu",
 	fields = {
