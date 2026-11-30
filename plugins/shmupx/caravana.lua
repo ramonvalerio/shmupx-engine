@@ -58,7 +58,6 @@ return function(path, emit, env, hooks)
 	local function configure()
 		total = tonumber(env('SHMUPX_CARAVAN_SEGUNDOS') or '')
 		if total and total <= 0 then total = nil end
-		caravana.total = total
 		position_path = env('SHMUPX_POSICAO_ARQUIVO')
 		if position_path == '' then position_path = nil end
 		-- Idioma do Client (SHMUPX_IDIOMA): os rótulos do resultado saem em português ou em inglês.
@@ -72,6 +71,13 @@ return function(path, emit, env, hooks)
 	end
 	configure()
 
+	-- Libera a textura já (texture:free()): ela guarda o render da máquina em que nasceu, e se só o
+	-- coletor do Lua a soltasse, depois de uma troca de jogo, ele chamaria o render da máquina que já
+	-- fechou (o motor caía uns 2 s depois da troca quando o jogo anterior era ranked).
+	local function free_texture(t)
+		if t and t.tex then pcall(function () t.tex:free() end) end
+	end
+
 	local function load_png(file_path)
 		local file = io.open(file_path, 'rb')
 		if not file then return nil end
@@ -83,25 +89,17 @@ return function(path, emit, env, hooks)
 	end
 
 	local function load_textures()
-		local render = manager.machine.render
 		local loaded = {}
 		-- Cartão do jogador (opcional): sem ele, a tela final mostra só o resultado.
 		local card_path = env('SHMUPX_JOGADOR_CARTAO')
 		if card_path and card_path ~= '' then loaded.card = load_png(card_path) end
 		for key, name in pairs(FILES) do
-			local file = io.open(path .. '/caravana/' .. name .. '.png', 'rb')
-			if not file then
-				emu.print_error('shmupx: caravana/' .. name .. '.png não encontrado')
+			loaded[key] = load_png(path .. '/caravana/' .. name .. '.png')
+			if not loaded[key] then
+				emu.print_error('shmupx: caravana/' .. name .. '.png não encontrado ou inválido')
+				for _, t in pairs(loaded) do free_texture(t) end
 				return nil
 			end
-			local data = file:read('a')
-			file:close()
-			local ok, bitmap = pcall(emu.bitmap_argb32.load, data)
-			if not ok then
-				emu.print_error('shmupx: caravana/' .. name .. '.png inválido')
-				return nil
-			end
-			loaded[key] = { tex = render:texture_alloc(bitmap), bitmap = bitmap, w = bitmap.width, h = bitmap.height }
 		end
 		return loaded
 	end
@@ -154,13 +152,6 @@ return function(path, emit, env, hooks)
 		return g.w * scale, g.h * scale
 	end
 
-	-- Libera a textura já (texture:free()): ela guarda o render da máquina em que nasceu, e se só o
-	-- coletor do Lua a soltasse, depois de uma troca de jogo, ele chamaria o render da máquina que já
-	-- fechou (o motor caía uns 2 s depois da troca quando o jogo anterior era ranked).
-	local function free_texture(t)
-		if t and t.tex then pcall(function () t.tex:free() end) end
-	end
-
 	function caravana.reset()
 		if not textures then configure() end
 		started_at, finished, result = nil, false, nil
@@ -169,7 +160,7 @@ return function(path, emit, env, hooks)
 			textures.position = nil
 		end
 		-- Imagens só com a tela de resultado ou o contador em uso (partida ranked ou Caravan).
-		if not textures and (total or (hooks.is_ranked and hooks.is_ranked())) then textures = load_textures() end
+		if not textures and (total or hooks.is_ranked()) then textures = load_textures() end
 	end
 
 	-- O jogo fechou (fim do processo ou troca de jogo): as imagens eram da máquina que saiu.
@@ -190,15 +181,14 @@ return function(path, emit, env, hooks)
 		if not total or finished or not started_at or remaining() > 0 then return end
 		finished = true
 		emit({ { 'ev', 'caravan_end' }, { 'frame', frame }, { 'seconds', total } })
-		if hooks and hooks.finish then hooks.finish(frame) end
+		hooks.finish(frame)
 		caravana.show_result('tempo_esgotado')
 	end
 
 	-- Pausa o jogo e mostra o resultado (title: tempo_esgotado ou fim_de_jogo). Não fecha o jogo.
 	function caravana.show_result(title)
-		if result or not textures then return end
-		local score, lives_lost, cleared = nil, nil, false
-		if hooks and hooks.result then score, lives_lost, cleared = hooks.result() end
+		if result then return end
+		local score, lives_lost, cleared = hooks.result()
 		-- Modo: Caravan quando há tempo do Caravan; senão Hi-Score (e 1CC se zerou o jogo).
 		local mode = total and 'valor_caravan' or (cleared and 'valor_hiscore_1cc' or 'valor_hiscore')
 		result = { score = score, lives_lost = lives_lost, title = title, mode = mode }
@@ -213,12 +203,8 @@ return function(path, emit, env, hooks)
 			survival_ms = math.floor(lived * 1000 + 0.5)
 		end
 		-- O Client encerra a run aqui (os dados já foram colhidos) e deixa a janela aberta.
-		if survival_ms then
-			emit({ { 'ev', 'result' }, { 'title', title }, { 'survival_ms', survival_ms } })
-		else
-			emit({ { 'ev', 'result' }, { 'title', title } })
-		end
-		emu.pause()
+		emit({ { 'ev', 'result' }, { 'title', title }, { 'survival_ms', survival_ms } })
+		if textures then emu.pause() end
 	end
 
 	-- Contador no canto superior direito.

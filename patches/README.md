@@ -1,7 +1,8 @@
 # Patches do ShmupX
 
 Mudanças sobre o GroovyMAME, aplicadas em ordem alfabética pelo build (`git apply`).
-Nomes: `NNNN-descricao.patch`.
+Nomes: `NNNN-descricao.patch`. Arquivos novos inteiros (o código da dupla online) ficam em `src/emu/` e o build os copia
+para a fonte antes dos patches.
 
 - `0000-emusync-sem-pch.patch`: `emusync.cpp` inclui `emu.h` (o build sem cabeçalho pré-compilado, por causa do ccache, precisa).
 - `0001-shmupx-ranked.patch`: opção `-shmupx_ranked` e as travas da partida valendo ranking (ver `docs/RANKED.md`).
@@ -14,5 +15,6 @@ Nomes: `NNNN-descricao.patch`.
 - `0008-shmupx-ranked-so-controles-do-jogador.patch`: com o estado inicial da partida ranked carregado, só os controles do jogador 1 valem (direcional, botões e Start 1). Ficha, nota, crédito e modo de serviço, tilt, reset da placa, Start 2 e os controles dos outros jogadores ficam travados: uma ficha por partida.
 - `0009-shmupx-tela-cheia-sem-borda.patch`: opção `-shmupx_borderless` (tela cheia sem borda do Client, junto com `-video bgfx -noswitchres`): a janela de tela cheia não fica por cima de tudo nem é minimizada ao perder o foco (tecla Windows, Alt+Tab, clique em outro monitor), e o jogo continua visível no monitor dele; o cursor só some em cima do jogo, sem ficar preso na janela nem voltar para ela (a não ser que o jogo use o mouse). Sem a opção, a tela cheia é a do MAME.
 - `0010-shmupx-controle-sem-foco-na-tela-cheia-sem-borda.patch`: com `-shmupx_borderless`, o controle (joystick) continua valendo com a janela do jogo sem o foco (tecla Windows, clique em outro monitor), como um `-background_input` só do controle. Teclado e mouse seguem só com o foco: o que se digita em outro programa (um ESC no chat do Client) não chega ao jogo.
-- `0011-shmupx-netplay-rollback.patch`: treino em dupla online com rollback (`-shmupx_netplay host|guest`) e o teste de determinismo que certifica cada jogo (`-shmupx_synctest N`). Ver `docs/NETPLAY.md`.
-- `0012-shmupx-netplay-filas-e-rollback.patch`: conserta o desync do Batsugun e do Grind Stormer e a queda do anfitrião (eventos pendentes das linhas de entrada das CPUs descartados ao carregar; estado inicial sem evento pendente; reamostrador de som que não lê fora do buffer), deixa o rollback mais barato (cópia direta do estado, entrada local enviada antes de refazer quadros) e faz o SyncTest começar e carregar como a partida. Ver `docs/NETPLAY.md`.
+- `0011-shmupx-netplay-rollback.patch`: treino em dupla online com rollback (`-shmupx_netplay host|guest`) e o teste de determinismo que certifica cada jogo (`-shmupx_synctest N`): as opções, as travas (as mesmas do ranked, sem o estado inicial) e os pontos em que o MAME chama a dupla (`src/emu/shmupx_netplay*.cpp`). Ver `docs/NETPLAY.md`.
+- `0012-shmupx-netplay-reamostrador.patch`: o reamostrador de som não lê fora do buffer (o anfitrião caía no rollback). Ver `docs/NETPLAY.md`.
+- `0013-shmupx-trocar-jogo-na-mesma-janela.patch`: trocar de jogo no mesmo processo (comando `trocar` do plugin): a janela fica aberta entre um jogo e outro e as travas do jogo anterior saem (`emu.shmupx_revert_locks`, chamado pelo plugin antes de aplicar as opções do jogo novo).

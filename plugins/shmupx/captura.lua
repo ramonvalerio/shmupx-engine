@@ -112,12 +112,9 @@ return function(emit)
 				s.held = s.held + 1
 				if s.held >= HOLD then
 					s.sent, s.down = true, true
-					local fields = { { 'ev', 'input' }, { 'code', w.token }, { 'label', input:code_name(w.code) } }
-					if w.device then
-						fields[#fields + 1] = { 'device', w.device.id }
-						fields[#fields + 1] = { 'device_name', w.device.name }
-					end
-					emit(fields)
+					local device = w.device
+					emit({ { 'ev', 'input' }, { 'code', w.token }, { 'label', input:code_name(w.code) },
+						{ 'device', device and device.id }, { 'device_name', device and device.name } })
 				end
 			end
 		end

@@ -19,7 +19,7 @@ end
 local coin, start, fire = field(cfg.coin), field(cfg.start), field(cfg.fire)
 local pad = cfg.fire[1]
 local keys = {
-	L = field({ cfg.left[1], "P1 Left" }), R = field({ cfg.left[1], "P1 Right" }),
+	L = field(cfg.left), R = field(cfg.right),
 	U = field({ cfg.left[1], "P1 Up" }), D = field({ cfg.left[1], "P1 Down" }),
 	B1 = fire,
 }
@@ -37,6 +37,9 @@ local from_state = os.getenv("SHMUPX_STATE") ~= nil
 if from_state then t = { coin = -100, start = 70, play = 910 } end
 local taps = {}
 for token in variant:gmatch("[^,]+") do taps[#taps + 1] = token end
+for _, token in ipairs(taps) do
+	if token ~= "N" and not keys[token] then error("toque desconhecido: " .. token) end
+end
 -- Toques da variante só com a tela de escolha já aberta (SHMUPX_TAP_AT: quadros depois do start).
 local tap_from = t.start + tonumber(os.getenv("SHMUPX_TAP_AT") or "150")
 local confirm_from = tap_from + #taps * 40 + 20
@@ -45,6 +48,14 @@ local frame = 0
 local function press(f, from, len)
 	if frame == from then f:set_value(1) elseif frame == from + len then f:set_value(0) end
 end
+
+local function shot(name)
+	local scr = manager.machine.screens[cfg.screen or ":screen"]
+	local f = io.open(out_dir .. "/" .. name .. "_" .. scr.width .. "x" .. scr.height .. ".raw", "wb")
+	f:write(scr:pixels()); f:close()
+end
+
+local every = tonumber(os.getenv("SHMUPX_SHOTS_EVERY") or "0")
 
 local function dump(n)
 	local f = io.open(out_dir .. "/ram_" .. n .. ".bin", "wb")
@@ -67,17 +78,11 @@ SHMUPX_NAVE_SUB = emu.add_machine_frame_notifier(function()
 		keys.L:set_value(phase == 1 and 1 or 0)
 		keys.R:set_value(phase == 3 and 1 or 0)
 	end
-	local every = tonumber(os.getenv("SHMUPX_SHOTS_EVERY") or "0")
 	if every > 0 and frame >= t.start and frame <= t.play and frame % every == 0 then
-		local scr = manager.machine.screens[cfg.screen or ":screen"]
-		local f = io.open(out_dir .. "/seq" .. string.format("%05d", frame) .. "_" .. scr.width .. "x" .. scr.height .. ".raw", "wb")
-		f:write(scr:pixels()); f:close()
+		shot(string.format("seq%05d", frame))
 	end
 	if frame == tap_from - 1 or frame == confirm_from - 1 then
-		local scr = manager.machine.screens[cfg.screen or ":screen"]
-		local name = frame == tap_from - 1 and "sel" or "conf"
-		local f = io.open(out_dir .. "/" .. name .. "_" .. scr.width .. "x" .. scr.height .. ".raw", "wb")
-		f:write(scr:pixels()); f:close()
+		shot(frame == tap_from - 1 and "sel" or "conf")
 	end
 	if frame == t.play + 400 then dump(1) end
 	-- mais cópias em quadros ímpares/pares: descarta o que pisca (ex.: laser disparando)
@@ -85,11 +90,8 @@ SHMUPX_NAVE_SUB = emu.add_machine_frame_notifier(function()
 	if frame == t.play + 553 then dump(4) end
 	if frame == t.play + 700 then
 		-- SHMUPX_KEEP=1: segue jogando depois das cópias (para ver um campo ao longo da partida)
-		if os.getenv("SHMUPX_KEEP") then return end
 		dump(2)
-		local scr = manager.machine.screens[cfg.screen or ":screen"]
-		local f = io.open(out_dir .. "/shot_" .. scr.width .. "x" .. scr.height .. ".raw", "wb")
-		f:write(scr:pixels()); f:close()
-		manager.machine:exit()
+		shot("shot")
+		if not os.getenv("SHMUPX_KEEP") then manager.machine:exit() end
 	end
 end)

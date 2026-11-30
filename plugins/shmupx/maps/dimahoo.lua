@@ -16,7 +16,6 @@ return {
 	},
 	-- Começo da run: em partida com o jogador 1 em jogo.
 	starts = function(v) return v.mode == 5 and v.p1 == 1 end,
-	start_frames = 10,
 	-- Run segue enquanto o jogo estiver em partida (morte e troca de fase não mudam o estado).
 	playing = function(v) return v.mode == 5 end,
 	-- Fim da run: a última nave caiu (o jogador 1 sai de jogo e vem o GAME OVER).

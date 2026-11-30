@@ -1,6 +1,8 @@
 -- Espgaluda II (Cave CV1000, SH-3, espgal2). Endereços achados com partidas automáticas no ShmupX Engine
 -- e conferidos com a tela (placar e naves), em duas partidas seguidas. A RAM do CV1000 tem 8 MB: as
 -- variáveis do jogador ficam juntas perto de 0xc37d6f0.
+local CHARACTERS = { [0] = 'Ageha', 'Tateha', 'Asagi' }
+
 return {
 	cpu = ":maincpu",
 	fields = {
@@ -16,10 +18,9 @@ return {
 		character = { addr = 0xc37d704, type = "u8" },
 	},
 	-- Personagem (tools/mapping/nave-dump.lua, conferida na tela CHARACTER SELECT).
-	ship = function(v) return ({ [0] = 'Ageha', 'Tateha', 'Asagi' })[v.character] end,
+	ship = function(v) return CHARACTERS[v.character] end,
 	-- Começo da run: jogador 1 em partida (a partir da escolha da personagem).
 	starts = function(v) return v.p1 == 1 end,
-	start_frames = 10,
 	-- Run segue enquanto o jogador 1 estiver em partida.
 	playing = function(v) return v.p1 == 1 end,
 	-- Fim da run: saiu da partida sem naves de reserva (a última caiu).

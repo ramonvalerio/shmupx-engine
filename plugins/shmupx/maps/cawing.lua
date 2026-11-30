@@ -1,8 +1,5 @@
 -- Carrier Air Wing (CPS1, cawing). Endereços achados com partidas automáticas no ShmupX Engine e
 -- conferidos com a tela (placar, tela de continue e título), inclusive na troca de fase.
--- Quadros seguidos fora da partida, na última fase, sem a tela de continue (ver cleared).
-local fora = 0
-
 return {
 	cpu = ":maincpu",
 	fields = {
@@ -20,7 +17,6 @@ return {
 	},
 	-- Começo da run: jogador 1 em partida.
 	starts = function(v) return v.p1 == 2 end,
-	start_frames = 10,
 	-- Run segue enquanto o jogador 1 estiver em partida (o jogo tem barra de combustível, não naves).
 	playing = function(v) return v.p1 == 2 or v.fase == 0x18 end,
 	-- Fim da run: o avião caiu e a tela de continue apareceu (sem ficha no ranked, não há continue).
@@ -29,8 +25,6 @@ return {
 	progress = function(v) return v.stage <= 9 and v.stage + 1 or nil end,
 	-- Zerou: na última fase, o jogador sai da partida (o final) e o continue não aparece. No game over
 	-- o continue aparece 1 quadro depois; no final, só uns 40 s depois. Por isso vale 1 s seguido.
-	cleared = function(v)
-		if v.stage == 9 and v.p1 ~= 2 and v.cont == 0 then fora = fora + 1 else fora = 0 end
-		return fora >= 60
-	end,
+	cleared = function(v) return v.stage == 9 and v.p1 ~= 2 and v.cont == 0 end,
+	cleared_frames = 60,
 }

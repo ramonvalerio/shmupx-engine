@@ -12,7 +12,7 @@ index 53e50a58..627ed967 100644
  	{ nullptr,                                           nullptr,     core_options::option_type::HEADER,     "HTTP SERVER OPTIONS" },
  	{ OPTION_HTTP,                                       "0",         core_options::option_type::BOOLEAN,    "enable HTTP server" },
  	{ OPTION_HTTP_PORT,                                  "8080",      core_options::option_type::INTEGER,    "HTTP server port" },
-@@ -1344,3 +1347,50 @@ core_options::entry::shared_ptr image_option::setup_option_entry(std::vector<std
+@@ -1344,3 +1347,51 @@ core_options::entry::shared_ptr image_option::setup_option_entry(std::vector<std
  	m_entry = entry;
  	return entry;
  }
@@ -49,6 +49,7 @@ index 53e50a58..627ed967 100644
 +		{ OPTION_CONSOLE,            "0" },
 +		{ OPTION_AUTOBOOT_SCRIPT,    "" },
 +		{ OPTION_AUTOBOOT_COMMAND,   "" },
++		{ OPTION_PLAYBACK,           "" },
 +		{ OPTION_HTTP,               "0" },
 +		// só o plugin de telemetria do ShmupX
 +		{ OPTION_PLUGINS,            "1" },

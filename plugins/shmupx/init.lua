@@ -33,8 +33,7 @@
 --
 -- O evento start traz "ranked": true quando o motor roda com -shmupx_ranked (opções travadas) e
 -- "start_state": true quando a partida começou do estado do ShmupX (states/<rom>/shmupx_ranked.sta: o
--- jogo na tela de start com 1 crédito; a ficha fica travada). Na partida ranked, o motor fecha
--- sozinho alguns segundos depois do game over (o Client então valida a run).
+-- jogo na tela de start com 1 crédito; a ficha fica travada).
 --
 -- Trocar de jogo (comando do Client na entrada padrão, uma linha por comando, campos separados por TAB):
 --
@@ -72,7 +71,6 @@ local function env(name)
 	if env_override then return env_override[name] end
 	return os.getenv(name)
 end
-shmupx.env = env
 
 function shmupx.set_folder(path)
 	shmupx.path = path
@@ -82,16 +80,20 @@ local function emit(fields)
 	local parts = {}
 	for _, kv in ipairs(fields) do
 		local k, v = kv[1], kv[2]
-		if type(v) == 'string' then
-			v = '"' .. v:gsub('\\', '\\\\'):gsub('"', '\\"') .. '"'
-		elseif type(v) == 'boolean' then
-			v = v and 'true' or 'false'
-		elseif math.type(v) == 'float' then
-			v = string.format('%.3f', v)
-		else
-			v = tostring(v)
+		if v ~= nil then
+			if type(v) == 'string' then
+				v = '"' .. v:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('%c', function (c)
+					return string.format('\\u%04x', c:byte())
+				end) .. '"'
+			elseif type(v) == 'boolean' then
+				v = v and 'true' or 'false'
+			elseif math.type(v) == 'float' then
+				v = (v == v and v ~= math.huge and v ~= -math.huge) and string.format('%.3f', v) or 'null'
+			else
+				v = tostring(v)
+			end
+			parts[#parts + 1] = '"' .. k .. '":' .. v
 		end
-		parts[#parts + 1] = '"' .. k .. '":' .. v
 	end
 	io.stdout:write('SHMUPX {' .. table.concat(parts, ',') .. '}\n')
 	io.stdout:flush()
@@ -120,8 +122,14 @@ local readers = {
 
 local function load_map(rom)
 	local file = shmupx.path .. '/maps/' .. rom .. '.lua'
-	local chunk = loadfile(file)
-	if not chunk then return nil end
+	local exists = io.open(file, 'r')
+	if not exists then return nil end
+	exists:close()
+	local chunk, err = loadfile(file)
+	if not chunk then
+		emu.print_error('shmupx: mapa inválido para ' .. rom .. ': ' .. tostring(err))
+		return nil
+	end
 	local ok, map = pcall(chunk)
 	if not ok or type(map) ~= 'table' then
 		emu.print_error('shmupx: mapa inválido para ' .. rom)
@@ -160,7 +168,7 @@ local function prepare(map)
 end
 
 -- Opções do jogo novo, como na linha de comando: -nome valor, -nome (liga) e -nonome (desliga).
-local function apply_args(entries, args)
+local function apply_args(entries, args, set)
 	local i = 1
 	while i <= #args do
 		local arg = args[i]
@@ -169,10 +177,10 @@ local function apply_args(entries, args)
 		local entry = entries[name]
 		local negated = (not entry) and name:sub(1, 2) == 'no' and entries[name:sub(3)] or nil
 		if entry and type(entry:value()) == 'boolean' then
-			entry:value(true)
+			set(name, entry, true)
 			i = i + 1
 		elseif negated and type(negated:value()) == 'boolean' then
-			negated:value(false)
+			set(name:sub(3), negated, false)
 			i = i + 1
 		elseif entry then
 			local value = args[i + 1]
@@ -186,7 +194,7 @@ local function apply_args(entries, args)
 				if value == nil then return 'valor inválido: ' .. name end
 				value = value + 0.0
 			end
-			entry:value(value)
+			set(name, entry, value)
 			i = i + 2
 		else
 			return 'opção desconhecida: ' .. name
@@ -209,7 +217,13 @@ local function switch_game(fields)
 			if name then environment[name] = v end
 		end
 	end
+	local saved = {}
+	local function set(name, entry, value)
+		if saved[name] == nil then saved[name] = { entry = entry, value = entry:value() } end
+		entry:value(value)
+	end
 	local function refuse(reason)
+		for _, old in pairs(saved) do pcall(function () old.entry:value(old.value) end) end
 		emit({ { 'ev', 'switch' }, { 'rom', rom or '' }, { 'ok', false }, { 'reason', reason } })
 	end
 	if not rom or not emu.driver_find(rom) then return refuse('jogo desconhecido') end
@@ -227,16 +241,25 @@ local function switch_game(fields)
 			if plugin.start and name ~= 'shmupx' then return refuse('plugin ' .. name) end
 		end
 	end
-	for _, name in ipairs(defaults) do
-		local entry = entries[name]
-		if entry then
-			local ok, err = pcall(function () entry:value(entry:default_value()) end)
-			if not ok then return refuse('padrão de ' .. name .. ': ' .. tostring(err)) end
+	local function apply_all()
+		for _, name in ipairs(defaults) do
+			local entry = entries[name]
+			if entry then
+				local ok, err = pcall(function () set(name, entry, entry:default_value()) end)
+				if not ok then return 'padrão de ' .. name .. ': ' .. tostring(err) end
+			end
 		end
+		local ok, err = pcall(apply_args, entries, args, set)
+		if not ok then return tostring(err) end
+		return err
 	end
-	local ok, err = pcall(apply_args, entries, args)
-	if not ok then return refuse(tostring(err)) end
+	local err = apply_all()
 	if err then return refuse(err) end
+	if emu.shmupx_revert_locks then
+		emu.shmupx_revert_locks()
+		err = apply_all()
+		if err then return refuse(err) end
+	end
 	env_override = environment
 	emit({ { 'ev', 'switch' }, { 'rom', rom }, { 'ok', true } })
 	emu.start(rom)
@@ -277,16 +300,26 @@ end
 -- demonstração automática) nada é enviado, só lido.
 function shmupx.startplugin()
 	local fields, starts, playing, gameover, frame, running = nil, nil, nil, nil, 0, false
-	local ship, last_ship = nil, nil
-	local progress, stage_reached = nil, nil
-	local cleared, was_cleared = nil, false
-	-- partida ranked: quadro em que o motor fecha depois do game over (tempo para a tela de game over)
-	local is_ranked, exit_at = false, nil
-	local EXIT_AFTER_GAMEOVER = 6 * 60
+	local ship, last_ship, progress, stage_reached, cleared, was_cleared
+	local is_ranked = false
 	-- starts precisa valer por start_frames quadros seguidos (descarta valores de transição de tela)
-	local start_frames, start_count = 1, 0
+	local start_frames, start_count = 10, 0
+	local cleared_frames, cleared_count = 1, 0
 	local values = {} -- reaproveitada a cada quadro
 
+	local function use_map(map)
+		fields = map and prepare(map) or nil
+		values = {}
+		playing = map and map.playing or nil
+		starts = map and (map.starts or map.playing) or nil
+		start_frames, start_count = map and map.start_frames or 10, 0
+		gameover = map and map.gameover or nil
+		ship, last_ship = map and map.ship or nil, nil
+		progress, stage_reached = map and map.progress or nil, nil
+		cleared, was_cleared = map and map.cleared or nil, false
+		cleared_frames, cleared_count = map and map.cleared_frames or 1, 0
+		running = false
+	end
 
 	-- Velocidade média da run: tempo emulado / tempo real (100 = velocidade original da placa).
 	local run_emu, run_ticks = 0, 0
@@ -296,22 +329,40 @@ function shmupx.startplugin()
 		return (emu.time() - run_emu) / real * 100.0
 	end
 
+	local function end_run(ev, at_frame, cleared_run)
+		running = false
+		emit({ { 'ev', ev }, { 'frame', at_frame }, { 'speed', run_speed() }, { 'cleared', cleared_run } })
+	end
+
 	local function ranked()
 		local entry = manager.options.entries['shmupx_ranked']
 		return entry ~= nil and entry:value() == true
 	end
 
-	local function send_field(f, v)
-		local label = f.labels and f.labels[v]
-		if label then
-			emit({ { 'ev', 'field' }, { 'name', f.name }, { 'value', v }, { 'label', label }, { 'frame', frame } })
-		else
-			emit({ { 'ev', 'field' }, { 'name', f.name }, { 'value', v }, { 'frame', frame } })
-		end
+	local function send_field(name, v, label)
+		emit({ { 'ev', 'field' }, { 'name', name }, { 'value', v }, { 'label', label }, { 'frame', frame } })
 	end
 
-	-- Vidas no início da partida, para o resultado do Caravan (vidas perdidas).
-	local lives_at_start = nil
+	local lives_lost, prev_lives = nil, nil
+	local function track_lives()
+		local lives = values.lives
+		if lives == nil then return end
+		if prev_lives ~= nil and lives < prev_lives then lives_lost = (lives_lost or 0) + (prev_lives - lives) end
+		prev_lives = lives
+	end
+
+	local function score_of_run()
+		for i = 1, #(fields or {}) do
+			local f = fields[i]
+			if f.name == 'score' then return f.last or values.score end
+		end
+		return nil
+	end
+
+	local function close_run(at_frame)
+		if not running then return end
+		if was_cleared then end_run('gameover', at_frame, true) else end_run('abort', at_frame) end
+	end
 
 	-- Bombas usadas: o mapa pode ter o campo `bombs` (estoque de bombas). Cada queda do estoque sem
 	-- perda de vida no mesmo quadro é uma bomba usada (morrer pode devolver o estoque ao padrão).
@@ -321,7 +372,7 @@ function shmupx.startplugin()
 		if bombs == nil then return end
 		if last_bombs ~= nil and bombs < last_bombs and (last_lives == nil or lives == nil or lives >= last_lives) then
 			bombs_used = bombs_used + (last_bombs - bombs)
-			emit({ { 'ev', 'field' }, { 'name', 'bombs_used' }, { 'value', bombs_used }, { 'frame', frame } })
+			send_field('bombs_used', bombs_used)
 		end
 		last_bombs, last_lives = bombs, lives
 	end
@@ -329,17 +380,11 @@ function shmupx.startplugin()
 	-- Partida Caravan: contador na tela e fim no tempo do Caravan (nil fora do Caravan). No fim, a
 	-- partida acaba na telemetria na hora (com a velocidade até ali), antes da pausa do resultado.
 	caravana = dofile(shmupx.path .. '/caravana.lua')(shmupx.path, emit, env, {
-		finish = function(at_frame)
-			if running then
-				running = false
-				emit({ { 'ev', 'abort' }, { 'frame', at_frame }, { 'speed', run_speed() } })
-			end
-		end,
+		finish = close_run,
 		is_ranked = function() return is_ranked end,
 		result = function()
-			local score = fields and values.score or nil
-			local lives = fields and values.lives or nil
-			local lost = (lives ~= nil and lives_at_start ~= nil) and math.max(0, lives_at_start - lives) or nil
+			local score = score_of_run()
+			local lost = fields and lives_lost or nil
 			-- Zerou o jogo na run ranked (sem continue): Hi-Score vale também no 1CC.
 			return score, lost, was_cleared
 		end,
@@ -347,6 +392,7 @@ function shmupx.startplugin()
 	if caravana then emu.register_frame_done(caravana.draw) end
 
 	reset_subscription = emu.add_machine_reset_notifier(function ()
+		close_run(frame)
 		frame, running, start_count = 0, false, 0
 		local rom = emu.romname()
 		-- Sem jogo e com SHMUPX_CAPTURA=1: só lê os controles para o Client mapear (captura.lua).
@@ -357,15 +403,8 @@ function shmupx.startplugin()
 			return
 		end
 		local map = load_map(rom)
-		fields = map and prepare(map) or nil
-		playing = map and map.playing or nil
-		starts = map and (map.starts or map.playing) or nil
-		start_frames, start_count = map and map.start_frames or 1, 0
-		gameover = map and map.gameover or nil
-		ship, last_ship = map and map.ship or nil, nil
-		progress, stage_reached = map and map.progress or nil, nil
-		cleared, was_cleared = map and map.cleared or nil, false
-		is_ranked, exit_at = ranked(), nil
+		use_map(map)
+		is_ranked = ranked()
 		-- Depois de saber se a partida é ranked: as imagens do cartão só carregam no ranked ou no Caravan.
 		if caravana then caravana.reset() end
 		local state_file = io.open('states/' .. rom .. '/shmupx_ranked.sta', 'rb')
@@ -375,12 +414,8 @@ function shmupx.startplugin()
 	end)
 
 	frame_subscription = emu.add_machine_frame_notifier(function ()
+		if manager.machine.paused then return end
 		frame = frame + 1
-		if exit_at and frame >= exit_at then
-			exit_at = nil
-			manager.machine:exit()
-			return
-		end
 		if caravana then
 			-- Jogo sem mapa de memória: o Caravan conta do primeiro quadro.
 			if not fields then caravana.start() end
@@ -400,53 +435,53 @@ function shmupx.startplugin()
 				-- Gaiden ao entrar no final), e o placar da run é o de antes.
 				if v ~= f.last and not (f.name == 'score' and f.last and v < f.last) then
 					f.last = v
-					send_field(f, v)
+					send_field(f.name, v, f.labels and f.labels[v])
 				end
 			end
 			track_bombs()
+			track_lives()
 			if ship then
 				local name = ship(values)
 				if name and name ~= last_ship then
 					last_ship = name
-					emit({ { 'ev', 'field' }, { 'name', 'ship' }, { 'value', 0 }, { 'label', name }, { 'frame', frame } })
+					send_field('ship', 0, name)
 				end
 			end
 			if progress then
 				local stage = progress(values)
 				if stage and stage >= 1 and (stage_reached == nil or stage > stage_reached) then
 					stage_reached = stage
-					emit({ { 'ev', 'field' }, { 'name', 'stage_reached' }, { 'value', stage }, { 'frame', frame } })
+					send_field('stage_reached', stage)
 				end
 			end
-			if cleared and not was_cleared and cleared(values) then
-				was_cleared = true
-				emit({ { 'ev', 'cleared' }, { 'frame', frame } })
+			if cleared and not was_cleared then
+				cleared_count = cleared(values) and cleared_count + 1 or 0
+				if cleared_count >= cleared_frames then
+					was_cleared = true
+					emit({ { 'ev', 'cleared' }, { 'frame', frame } })
+				end
 			end
 			if (gameover and gameover(values)) or (was_cleared and playing and not playing(values)) then
-				running = false
-				emit({ { 'ev', 'gameover' }, { 'frame', frame }, { 'speed', run_speed() }, { 'cleared', was_cleared } })
+				end_run('gameover', frame, was_cleared)
 				-- Ranked: pausa e mostra o resultado; o jogo só fecha quando o jogador parar.
 				if is_ranked and caravana then caravana.show_result('fim_de_jogo') end
 			elseif playing and not playing(values) then
-				running = false
-				emit({ { 'ev', 'abort' }, { 'frame', frame }, { 'speed', run_speed() } })
+				end_run('abort', frame)
 			end
 		elseif (starts == nil) or starts(values) then
 			start_count = start_count + 1
 			if start_count < start_frames then return end
-			running, start_count, was_cleared = true, 0, false
+			running, start_count, was_cleared, cleared_count = true, 0, false, 0
 			run_emu, run_ticks = emu.time(), emu.osd_ticks()
-			lives_at_start = values.lives
+			lives_lost, prev_lives = values.lives ~= nil and 0 or nil, values.lives
 			bombs_used, last_bombs, last_lives, last_ship, stage_reached = 0, nil, nil, nil, nil
-			if values.bombs ~= nil then
-				emit({ { 'ev', 'field' }, { 'name', 'bombs_used' }, { 'value', 0 }, { 'frame', frame } })
-			end
+			if values.bombs ~= nil then send_field('bombs_used', 0) end
 			emit({ { 'ev', 'run_start' }, { 'frame', frame - start_frames + 1 } })
 			if caravana then caravana.start() end
 			for i = 1, #fields do
 				local f = fields[i]
 				f.last = values[f.name]
-				send_field(f, f.last)
+				send_field(f.name, f.last, f.labels and f.labels[f.last])
 			end
 		else
 			start_count = 0
@@ -454,19 +489,11 @@ function shmupx.startplugin()
 	end)
 
 	stop_subscription = emu.add_machine_stop_notifier(function ()
-		-- Fechou no meio do final (depois de zerar): é o fim normal da run, zerada.
-		if running and was_cleared then
-			emit({ { 'ev', 'gameover' }, { 'frame', frame }, { 'speed', run_speed() }, { 'cleared', true } })
-		elseif running then
-			emit({ { 'ev', 'abort' }, { 'frame', frame }, { 'speed', run_speed() } })
-		end
+		close_run(frame)
 		emit({ { 'ev', 'stop' }, { 'frame', frame } })
 		-- As imagens eram da máquina que fechou; o próximo jogo (troca) carrega as dele.
 		if caravana then caravana.stop() end
-		fields, starts, playing, gameover, running = nil, nil, nil, nil, false
-		ship, last_ship = nil, nil
-		progress, stage_reached = nil, nil
-		cleared, was_cleared = nil, false
+		use_map(nil)
 	end)
 
 	start_commands()

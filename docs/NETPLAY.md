@@ -42,6 +42,7 @@ O som dos quadros refeitos não vai para a placa de som (o jogador já ouviu ess
 | `-shmupx_netplay_autoinput` | testes: entradas geradas no lugar do controle |
 | `-shmupx_netplay_simulate d,j,p` | testes: atraso de ida (ms), variação (ms) e perda (%) simulados |
 | `-shmupx_synctest N` | teste de determinismo (abaixo) |
+| `-shmupx_netplay_dump <pasta>` | diagnóstico: compara o CRC a cada quadro e, no desync, grava na pasta o estado divergente (`desync_<quadro>_<lado>.bin`) e o mapa dos itens (`items.txt`) |
 
 Os dois motores precisam ser do mesmo build e ter os mesmos ROMs (o motor confere no aperto de mão).
 

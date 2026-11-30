@@ -1,0 +1,26 @@
+Dupla online: o reamostrador de som não lê antes do começo do buffer (o
+anfitrião caía no rollback).
+
+diff --git a/src/emu/resampler.cpp b/src/emu/resampler.cpp
+index 900a20a..0c8427b 100644
+--- a/src/emu/resampler.cpp
++++ b/src/emu/resampler.cpp
+@@ -240,7 +240,8 @@ void audio_resampler_hq::apply(const emu::detail::output_buffer_flat<sample_t> &
+ 	u64 ssample = ssamp + u64(m_fs) * seconds;
+ 	u32 phase = (dsamp * m_ftm) % m_fsm;
+ 
+-	const sample_t *s = src.ptrs(srcc, ssample - src.sync_sample());
++	s64 const first = s64(m_order_per_lane) - 1 - s64(history_size());
++	const sample_t *s = src.ptrs(srcc, std::max(s64(ssample) - s64(src.sync_sample()), first));
+ 	sample_t *d = dest.data();
+ 	for(u32 sample = 0; sample != samples; sample++) {
+ 		sample_t acc = 0;
+@@ -431,7 +432,7 @@ void audio_resampler_lofi::apply(const emu::detail::output_buffer_flat<sample_t>
+ 
+ 	ssample -= 4*m_source_divide;
+ 
+-	const sample_t *s = src.ptrs(srcc, ssample - src.sync_sample());
++	const sample_t *s = src.ptrs(srcc, std::max(s64(ssample) - s64(src.sync_sample()), -s64(history_size())));
+ 
+ 	std::function<sample_t()> reader;
+ 	if(m_source_divide == 1)

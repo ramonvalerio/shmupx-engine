@@ -17,8 +17,6 @@ return {
 	},
 	-- Começo da run: partida (não a demonstração) com as naves já postas (vidas >= 0).
 	starts = function(v) return v.mode == 9 and v.lives >= 0 end,
-	-- Descarta os quadros de transição ao apertar start.
-	start_frames = 10,
 	-- Run segue enquanto o jogo estiver em partida (troca de zona não muda o modo).
 	playing = function(v) return v.mode == 9 end,
 	-- Fim da run: a última nave caiu (o modo vai a 0x12 no mesmo quadro).

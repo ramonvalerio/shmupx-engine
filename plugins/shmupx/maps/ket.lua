@@ -1,5 +1,7 @@
 -- Ketsui: Kizuna Jigoku Tachi (PGM, ket). Endereços achados com partidas automáticas no ShmupX Engine e
 -- conferidos com a tela (placar e naves), inclusive nas trocas de fase.
+local SHIPS = { [0] = 'Type-A', 'Type-B' }
+
 return {
 	cpu = ":maincpu",
 	fields = {
@@ -17,10 +19,9 @@ return {
 		ship_type = { addr = 0x812402, type = "u8" },
 	},
 	-- Nave (tools/mapping/nave-dump.lua, conferida na tela).
-	ship = function(v) return ({ [0] = 'Type-A', 'Type-B' })[v.ship_type] end,
+	ship = function(v) return SHIPS[v.ship_type] end,
 	-- Começo da run: partida (não a demonstração) com as naves postas.
 	starts = function(v) return v.mode == 2 and v.lives >= 0 end,
-	start_frames = 10,
 	-- Run segue enquanto o jogo estiver em partida (modo 2, ou 1 no trecho do meio da partida).
 	playing = function(v) return v.mode == 2 or v.mode == 1 end,
 	-- Fim da run: a última nave caiu (o modo só sai de 2 uns 2 s depois).

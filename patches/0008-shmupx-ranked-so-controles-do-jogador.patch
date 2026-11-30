@@ -1,5 +1,5 @@
 diff --git a/src/emu/ioport.cpp b/src/emu/ioport.cpp
-index 28f6970..e7f8804 100644
+index 28f6970..69590ab 100644
 --- a/src/emu/ioport.cpp
 +++ b/src/emu/ioport.cpp
 @@ -1207,6 +1207,22 @@ void ioport_field::select_next_setting()
@@ -25,18 +25,30 @@ index 28f6970..e7f8804 100644
  //-------------------------------------------------
  //  frame_update_digital - get the state of a
  //  digital field
-@@ -1314,9 +1330,11 @@ void ioport_field::frame_update(ioport_value &result)
+@@ -1240,6 +1256,14 @@ void ioport_field::frame_update(ioport_value &result)
+ 
+ 	// if the state changed, look for switch down/switch up
+ 	bool curstate = m_digital_value || machine().input().seq_pressed(seq());
++
++	// ShmupX: partida valendo ranking que começou do estado com o crédito: só os controles do
++	// jogador 1 valem (direcional, botões e start). Ficha, nota, crédito de serviço, modo de
++	// serviço, tilt, reset da placa e os controles dos outros jogadores não entram (sem continue,
++	// uma ficha por partida)
++	if (curstate && machine().shmupx_coins_locked() && !shmupx_player_control(*this))
++		curstate = false;
++
+ 	bool changed = false;
+ 	if (curstate != m_live->last)
+ 	{
+@@ -1314,11 +1338,6 @@ void ioport_field::frame_update(ioport_value &result)
  				machine().ui().popup_time(3, "Coinlock disabled, but broken through %s.", name());
  	}
  
 -	// ShmupX: partida valendo ranking que começou com o crédito: ficha, nota e crédito de serviço não
 -	// entram (sem continue) e o modo de serviço não abre
 -	if (curstate && machine().shmupx_coins_locked() && ((m_type >= IPT_COIN1 && m_type <= IPT_SERVICE4) || m_type == IPT_SERVICE))
-+	// ShmupX: partida valendo ranking que começou do estado com o crédito: só os controles do
-+	// jogador 1 valem (direcional, botões e start). Ficha, nota, crédito de serviço, modo de
-+	// serviço, tilt, reset da placa e os controles dos outros jogadores não entram (sem continue,
-+	// uma ficha por partida)
-+	if (curstate && machine().shmupx_coins_locked() && !shmupx_player_control(*this))
- 		curstate = false;
- 
+-		curstate = false;
+-
  	// if we're active, set the appropriate bits in the digital state
+ 	if (curstate)
+ 		result |= m_mask;

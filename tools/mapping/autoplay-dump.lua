@@ -40,8 +40,9 @@ SHMUPX_DISCOVER_SUB = emu.add_machine_frame_notifier(function()
 	frame = frame + 1
 	if frame == 2 and cfg.dips then
 		for _, dsw in ipairs(cfg.dips) do
-			local f = field(dsw)
-			for v, name in pairs(f.settings) do if name == dsw[3] then f.user_value = v end end
+			local f, found = field(dsw), false
+			for v, name in pairs(f.settings) do if name == dsw[3] then f.user_value, found = v, true end end
+			if not found then error("sem opção " .. dsw[3] .. " em " .. dsw[1] .. " / " .. dsw[2]) end
 		end
 	end
 	press(coin, t.coin, 6)

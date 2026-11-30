@@ -12,7 +12,6 @@ return {
 	},
 	-- Começo da run: naves postas (a partida começou; o curso já foi escolhido ou está na escolha).
 	starts = function(v) return v.lives >= 1 end,
-	start_frames = 10,
 	-- Run segue enquanto houver nave (troca de fase não zera o contador).
 	playing = function(v) return v.lives >= 1 end,
 	-- Fim da run: a última nave caiu (sem ficha no ranked, não há continue; o continue zera o placar).

@@ -10,6 +10,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -21,6 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: engine
+          persist-credentials: false
 
       - name: MSYS2
         uses: msys2/setup-msys2@v2
@@ -40,17 +45,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = ((Get-Content engine/upstream.env | Select-String '^GROOVYMAME_TAG=') -replace '^GROOVYMAME_TAG=', '').Trim()
+          if ($tag -cnotmatch '^[a-z0-9]+$') { throw "GROOVYMAME_TAG inválida: '$tag'" }
+          "GROOVYMAME_TAG=$tag" >> $env:GITHUB_ENV
           gh release download "upstream-$tag" -R "${{ github.repository }}" -p "groovymame-$tag.tar.gz*" -D upstream
           if ($LASTEXITCODE -ne 0) { throw "Fonte de $tag não guardada: rode o workflow mirror-upstream" }
 
       - name: Fonte do GroovyMAME
         run: |
-          GROOVYMAME_TAG=$(grep '^GROOVYMAME_TAG=' engine/upstream.env | cut -d= -f2 | tr -dc 'a-z0-9')
           (cd upstream && sha256sum -c "groovymame-$GROOVYMAME_TAG.tar.gz.sha256")
           mkdir mame
           # Os únicos links simbólicos da fonte são de testes da zstd (não usados no build e não criáveis no Windows).
           tar -xzf "upstream/groovymame-$GROOVYMAME_TAG.tar.gz" -C mame --strip-components=1 --exclude='*/3rdparty/zstd/tests/cli-tests/bin/*'
           cp engine/src/shmupx.flt mame/src/mame/shmupx.flt
+          cp engine/src/emu/* mame/src/emu/
           # Ícone do executável e da janela: o X do ShmupX no lugar do ícone do MAME.
           cp engine/resources/shmupx.ico mame/scripts/resources/windows/mame/mame.ico
           shopt -s nullglob
@@ -95,13 +102,13 @@ jobs:
         working-directory: mame
         run: |
           ./mameshmupx.exe -listfull sonicwi2
-          ./mameshmupx.exe -showconfig | grep -E '^shmupx_ranked'
-          ./mameshmupx.exe -showconfig | grep -E '^shmupx_netplay '
-          ./mameshmupx.exe -showconfig | grep -E '^shmupx_synctest '
+          config=$(./mameshmupx.exe -showconfig)
+          grep -E '^shmupx_ranked' <<< "$config"
+          grep -E '^shmupx_netplay ' <<< "$config"
+          grep -E '^shmupx_synctest ' <<< "$config"
 
       - name: Pacote
         run: |
-          GROOVYMAME_TAG=$(grep '^GROOVYMAME_TAG=' engine/upstream.env | cut -d= -f2 | tr -dc 'a-z0-9')
           out=dist/shmupx-engine
           mkdir -p "$out/plugins" "$out/legal"
           cp mame/mameshmupx.exe "$out/shmupx-engine.exe"
@@ -149,6 +156,8 @@ jobs:
             gh release create windows-latest -R $repo --target "${{ github.sha }}" --title "ShmupX Engine para o Client (Windows)" --notes $notas --latest=false
           } else {
             gh release edit windows-latest -R $repo --notes $notas
+            gh api -X PATCH "repos/$repo/git/refs/tags/windows-latest" -f sha="${{ github.sha }}" -F force=true | Out-Null
+            if ($LASTEXITCODE) { throw "não moveu a tag windows-latest" }
           }
           gh release upload windows-latest $zip "$zip.sha256" -R $repo --clobber
           Write-Host "publicado: $hash"

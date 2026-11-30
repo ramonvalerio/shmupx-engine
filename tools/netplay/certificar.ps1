@@ -5,7 +5,7 @@
 #
 #   pwsh tools/netplay/certificar.ps1 -Jogo truxton2 -Roms D:\ShmupXClient\roms -Motor <pasta do motor>
 param(
-    [Parameter(Mandatory)] [string] $Jogo,
+    [Parameter(Mandatory)] [ValidatePattern('^[a-z0-9_]+$')] [string] $Jogo,
     [Parameter(Mandatory)] [string] $Roms,
     [Parameter(Mandatory)] [string] $Motor,
     # tempo emulado do SyncTest (s) e do teste entre dois motores (min)
@@ -34,6 +34,7 @@ function Start-Motor([string] $nome, [string[]] $extra) {
     New-Item -ItemType Directory -Force $pasta | Out-Null
     $argumentos = @($Jogo, "-rompath", $Roms, "-skip_gameinfo", "-video", "none", "-sound", "none",
         "-cfg_directory", "$pasta\cfg", "-nvram_directory", "$pasta\nvram", "-snapshot_directory", "$pasta\snap") + $extra
+    $argumentos = $argumentos | ForEach-Object { if ($_ -match '\s') { '"' + $_.TrimEnd('\') + '"' } else { $_ } }
     Start-Process -FilePath $exe -ArgumentList $argumentos -WorkingDirectory $Motor -NoNewWindow -PassThru `
         -RedirectStandardOutput "$pasta\saida.log" -RedirectStandardError "$pasta\erros.log"
 }

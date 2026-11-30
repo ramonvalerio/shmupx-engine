@@ -16,7 +16,6 @@ return {
 	},
 	-- Começo da run: jogador 1 em partida, com a nave escolhida já em jogo.
 	starts = function(v) return v.p1 == 0xff and v.lives > 0 and v.cont == 0 end,
-	start_frames = 10,
 	-- Run segue enquanto o jogador 1 estiver em partida (troca de fase não muda).
 	playing = function(v) return v.p1 == 0xff end,
 	-- Fim da run: sem naves de reserva e a tela CONTINUE? (sem ficha no ranked, não há continue).

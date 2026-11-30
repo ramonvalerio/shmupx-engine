@@ -1,0 +1,50 @@
+// license:GPL-2.0-or-later
+// copyright-holders:ShmupX
+/***************************************************************************
+
+    shmupx_netplay.h
+
+    ShmupX Engine: dupla online com rollback (treino em dupla) e o teste de
+    determinismo (SyncTest) que certifica cada jogo.
+
+    O laço principal da máquina passa a ser da dupla: a cada quadro ela lê o
+    controle local, troca as entradas com o parceiro, prevê as que ainda não
+    chegaram e, quando uma previsão erra, volta ao estado salvo daquele
+    quadro e refaz os quadros seguintes sem vídeo nem som.
+
+***************************************************************************/
+
+#ifndef MAME_EMU_SHMUPX_NETPLAY_H
+#define MAME_EMU_SHMUPX_NETPLAY_H
+
+#pragma once
+
+#include <cstdint>
+
+class running_machine;
+class ioport_field;
+
+namespace shmupx_netplay {
+
+// começo e fim do laço principal da máquina
+void start(running_machine &machine);
+void stop(running_machine &machine);
+
+// a dupla (ou o SyncTest) comanda o laço principal
+bool active();
+// um passo do laço principal no lugar do timeslice: um quadro, uma espera ou um rollback
+void run_iteration(running_machine &machine);
+
+// o quadro em execução está sendo refeito pelo rollback: sem vídeo, som, espera nem plugins
+bool resimulating();
+// fim do quadro (video_manager::frame_update)
+void frame_done();
+// tempo esperado de propósito pela sincronia (ticks do OSD) que o throttle não deve compensar
+int64_t take_forgiven_ticks();
+
+// os controles dos dois jogadores vêm da dupla: true = a dupla decide o campo (estado em state)
+bool field_state(const ioport_field &field, bool &state);
+
+} // namespace shmupx_netplay
+
+#endif // MAME_EMU_SHMUPX_NETPLAY_H

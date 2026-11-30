@@ -17,7 +17,6 @@ return {
 	},
 	-- Começo da run: o jogador em partida com as naves postas.
 	starts = function(v) return v.mode == 0x11 and v.lives >= 0 end,
-	start_frames = 10,
 	-- Run segue enquanto o jogador estiver em partida (morte e troca de fase não mudam).
 	playing = function(v) return v.mode == 0x11 end,
 	-- Fim da run: a última nave caiu (sem ficha no ranked, não há continue).

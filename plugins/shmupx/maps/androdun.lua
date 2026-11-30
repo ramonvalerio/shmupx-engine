@@ -10,7 +10,6 @@ return {
 	},
 	-- Começo da run: partida da BIOS (não a demonstração) com as naves postas.
 	starts = function(v) return v.mode == 2 and v.lives > 0 end,
-	start_frames = 10,
 	-- Run segue enquanto a BIOS estiver em partida (troca de fase não encerra).
 	playing = function(v) return v.mode == 2 end,
 	-- Fim da run: a última nave caiu (vem o GAME OVER).

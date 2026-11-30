@@ -28,7 +28,7 @@ for fr, w, h, f in items:
     ImageDraw.Draw(im).text((2, 2), str(fr), fill=(255, 255, 0))
     imgs.append(im)
 if not imgs: sys.exit("nenhuma tela")
-W, H = imgs[0].size
+W, H = max(im.size[0] for im in imgs), max(im.size[1] for im in imgs)
 rows = (len(imgs) + cols - 1) // cols
 g = Image.new("RGB", (W*cols, H*rows))
 for i, im in enumerate(imgs): g.paste(im, ((i % cols)*W, (i//cols)*H))

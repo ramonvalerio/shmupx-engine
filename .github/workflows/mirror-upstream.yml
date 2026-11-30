@@ -12,6 +12,7 @@ permissions:
 jobs:
   mirror:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -19,16 +20,29 @@ jobs:
 
       - name: Espelhar a fonte do GroovyMAME
         run: |
-          TAG=$(grep '^GROOVYMAME_TAG=' upstream.env | cut -d= -f2 | tr -dc 'a-z0-9')
-          REL="upstream-$TAG"
-          if gh release view "$REL" >/dev/null 2>&1; then
-            echo "Fonte de $TAG já guardada em $REL"
-            exit 0
+          TAG=$(grep '^GROOVYMAME_TAG=' upstream.env | cut -d= -f2)
+          if ! [[ "$TAG" =~ ^[a-z0-9]+$ ]]; then
+            echo "GROOVYMAME_TAG inválida: '$TAG'"
+            exit 1
           fi
+          REL="upstream-$TAG"
           FILE="groovymame-$TAG.tar.gz"
+          EXISTS=0
+          if gh release view "$REL" >/dev/null 2>&1; then
+            EXISTS=1
+            ASSETS=$(gh release view "$REL" --json assets -q '.assets[].name')
+            if grep -qxF "$FILE" <<< "$ASSETS" && grep -qxF "$FILE.sha256" <<< "$ASSETS"; then
+              echo "Fonte de $TAG já guardada em $REL"
+              exit 0
+            fi
+          fi
           curl -fsSL -o "$FILE" "https://github.com/antonioginer/GroovyMAME/archive/refs/tags/$TAG.tar.gz"
           sha256sum "$FILE" > "$FILE.sha256"
           ls -la "$FILE"
+          if [ "$EXISTS" = 1 ]; then
+            gh release upload "$REL" "$FILE" "$FILE.sha256" --clobber
+            exit 0
+          fi
           gh release create "$REL" "$FILE" "$FILE.sha256" \
             --title "Fonte do GroovyMAME $TAG" \
             --notes "Cópia da fonte do GroovyMAME ($TAG, https://github.com/antonioginer/GroovyMAME) usada como base do ShmupX Engine. Licença: GPL-2.0-or-later (ver COPYING)."

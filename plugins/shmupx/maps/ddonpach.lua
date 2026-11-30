@@ -1,5 +1,8 @@
 -- DoDonPachi (Cave, ddonpach). Endereços achados com partidas automáticas no ShmupX Engine e conferidos
 -- com a tela (placar, naves e tela de continue), em várias partidas seguidas.
+local SHIPS = { [0] = 'Type-A', 'Type-B', 'Type-C' }
+local STYLES = { [0] = 'Shot', 'Laser' }
+
 return {
 	cpu = ":maincpu",
 	fields = {
@@ -21,13 +24,11 @@ return {
 	},
 	-- Nave e estilo (tools/mapping/nave-dump.lua, as 6 combinações conferidas na tela): "Type-A (Laser)".
 	ship = function(v)
-		local ship = ({ [0] = 'Type-A', 'Type-B', 'Type-C' })[v.ship_type]
-		local style = ({ [0] = 'Shot', 'Laser' })[v.ship_style]
+		local ship, style = SHIPS[v.ship_type], STYLES[v.ship_style]
 		return ship and style and (ship .. ' (' .. style .. ')') or nil
 	end,
 	-- Começo da run: em partida com as naves já postas (na escolha da nave, o contador ainda está em 1).
 	starts = function(v) return v.state == 0x80 and v.lives >= 2 end,
-	start_frames = 10,
 	-- Run segue enquanto o jogador 1 estiver em partida (troca de fase não muda o estado).
 	playing = function(v) return v.state == 0x80 end,
 	-- Fim da run: a última nave caiu (sem ficha no ranked, não há continue).
