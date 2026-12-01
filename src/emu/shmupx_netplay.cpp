@@ -2016,6 +2016,7 @@ struct cast_check
 {
 	bool ok = false;        // a fronteira assentou e o estado foi guardado
 	uint32_t crc = 0;
+	std::vector<uint8_t> blob;  // para dizer o que divergiu
 };
 
 struct cast_session
@@ -2071,7 +2072,7 @@ std::unique_ptr<cast_session> g_cast;
 
 void cast_emit(const char *format, ...)
 {
-	char body[512];
+	char body[2048];
 	va_list args;
 	va_start(args, format);
 	std::vsnprintf(body, sizeof(body), format, args);
@@ -2113,6 +2114,10 @@ bool cast_snapshot(running_machine &machine, std::vector<uint8_t> &blob)
 		return false;
 	// como quem carrega o estado (o escalonador reaplica as suspensões das CPUs no próximo passo)
 	mark_suspend_changes(machine);
+	// o estado vivo dos campos de controle vem do controle de quem joga e, em quem assiste, fica
+	// sempre neutro (as portas é que valem, e elas vão abaixo): fora do quadro-chave
+	size_t const fields = g.all_fields.size() * 2;
+	std::fill(blob.end() - fields, blob.end(), 0);
 	size_t const base = blob.size();
 	blob.resize(base + cast_extra_size());
 	uint8_t *p = blob.data() + base;
@@ -2547,12 +2552,35 @@ bool cast_load(running_machine &machine, uint32_t latch)
 void cast_check_here(running_machine &machine)
 {
 	cast_session &s = *g_cast;
-	std::vector<uint8_t> blob;
 	cast_check check;
-	check.ok = cast_snapshot(machine, blob);
+	check.ok = cast_snapshot(machine, check.blob);
 	if (check.ok)
-		check.crc = state_crc(blob);
-	s.checks[s.latch] = check;
+		check.crc = state_crc(check.blob);
+	s.checks[s.latch] = std::move(check);
+}
+
+// o que difere entre o próprio estado e o quadro-chave de quem joga (vai no evento do desync)
+std::string cast_difference(running_machine &machine, const std::vector<uint8_t> &mine, const cast_keydata &kd)
+{
+	cast_session &s = *g_cast;
+	std::vector<uint8_t> theirs(kd.raw);
+	uLongf size = kd.raw;
+	if (mine.size() != s.key_size || kd.raw != s.key_size || uncompress(theirs.data(), &size, kd.packed.data(), uLong(kd.packed.size())) != Z_OK)
+		return "unknown";
+	std::string result = describe_difference(machine, std::vector<uint8_t>(mine.begin(), mine.begin() + g.state_size), std::vector<uint8_t>(theirs.begin(), theirs.begin() + g.state_size));
+	size_t pos = g.state_size;
+	auto region = [&] (const char *name, size_t length)
+	{
+		if (std::memcmp(mine.data() + pos, theirs.data() + pos, length) != 0)
+			result += (result.empty() ? "" : ", ") + std::string(name);
+		pos += length;
+	};
+	region("quanta", QUANTA_BYTES);
+	region("rtc", g.rtcs.size() * 7 * sizeof(int));
+	region("fields", g.all_fields.size() * 2);
+	region("ports", s.ports.size() * 8);
+	region("dynfields", s.dynfields.size() * 4);
+	return result;
 }
 
 // compara com o CRC de quem joga; divergiu: o estado de quem joga vale e a partida segue dali
@@ -2574,7 +2602,8 @@ void cast_compare(running_machine &machine)
 		}
 		uint32_t const latch = it->first;
 		s.desyncs++;
-		cast_emit("\"event\":\"desync\",\"latch\":%u,\"behind\":%u", latch, s.latch - latch);
+		std::string const items = it->second.ok ? cast_difference(machine, it->second.blob, kd->second) : "unsettled";
+		cast_emit("\"event\":\"desync\",\"latch\":%u,\"behind\":%u,\"items\":\"%s\"", latch, s.latch - latch, items.c_str());
 		cast_load(machine, latch);
 		return;
 	}
