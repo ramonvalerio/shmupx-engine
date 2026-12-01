@@ -98,7 +98,34 @@ Os tempos são o pior dos dois lados. O quadro tem 16,8 ms; o RTT medido ficou e
 
 Fora da dupla:
 
-- `dariusg`, `espgal2`, `mushisam`: falham no SyncTest. `truxton`, `zerowing`: sem save state.
+- `espgal2`, `mushisam`: falham no SyncTest. `truxton`, `zerowing`: sem save state.
+
+### Aguardando a medição de fluidez (2026-12-01)
+
+Os jogos publicados validados pela memória que faltavam passaram no SyncTest de 600 s e ficaram com 0 desync entre
+dois motores (rede simulada 40,10,2): `androdun`, `ddp3`, `ket`, `raidendx`, `samuraia` e `zedblade` em 30 minutos, e
+`dariusg` em 10. O `dariusg` só passa com o `patches/0015` (antes falhava no quadro 139: a tela invertida e o banco
+de sprites da Taito F3 eram escritos ao desenhar e ficavam fora do save state).
+
+A fluidez ainda não foi medida no Ryzen 7 7840HS, e só lá ela vale: num Intel i7-9750H nem o `sonicwi2` certificado
+fica abaixo de 1% de rollbacks lentos. Medição relativa no i7 (2 jogos por vez, 10 min):
+
+| Jogo | Rollbacks acima de um quadro | p95 (ms) | Guardar + carregar (ms) | Refazer um quadro (ms) |
+|---|---|---|---|---|
+| `sonicwi2` (certificado, base) | 2,9–3,3% | 16 | 0,6 | 2,2–2,4 |
+| `zedblade` | 3,2–7,9% | 16–19 | 0,7 | 2,4–2,8 |
+| `androdun` | 4,4–6,0% | 17–18 | 0,7 | 2,6–2,8 |
+| `raidendx` | 7,8–9,3% | 19–20 | 0,6 | 3,5 |
+| `samuraia` | 12,9–13,6% | 21 | 1,1 | 3,2 |
+| `ket` | 58–76% | 27 | 3,2 | 3,3–3,4 |
+| `ddp3` | 66–74% | 28 | 3,2 | 3,6 |
+| `dariusg` | 92% | 70 | 1,7 | 8,0 |
+
+Só entram em `NETPLAY_GAMES` depois da medição no Ryzen. Os PGM (`ket`, `ddp3`: estado de 8,9 MB) e sobretudo a
+Taito F3 (`dariusg`: refazer um quadro custa ~3x o de um Neo Geo, o desenho por linha é pesado) devem precisar de
+otimização no rollback antes de passar.
+
+Os testes com o parceiro em 127.x escutam só no loopback (sem o alerta do firewall do Windows) e abrem com `-window`.
 
 ### O que era o desync do Batsugun e do Grind Stormer
 
