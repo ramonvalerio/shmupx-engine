@@ -101,7 +101,7 @@ void flush_delayed()
 } // anonymous namespace
 
 
-bool open(uint16_t port, std::string &error)
+bool open(uint16_t port, std::string &error, bool loopback)
 {
 	close();
 #ifdef _WIN32
@@ -138,7 +138,7 @@ bool open(uint16_t port, std::string &error)
 	sockaddr_in addr;
 	std::memset(&addr, 0, sizeof(addr));
 	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = htonl(INADDR_ANY);
+	addr.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
 	addr.sin_port = htons(port);
 	if (::bind(g_socket, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0)
 	{

@@ -34,7 +34,7 @@ function Read-Eventos([string] $arquivo) {
 function Start-Motor([string] $nome, [string[]] $extra) {
     $pasta = Join-Path $trabalho $nome
     New-Item -ItemType Directory -Force $pasta | Out-Null
-    $argumentos = @($Jogo, "-rompath", $Roms, "-skip_gameinfo", "-video", "none", "-sound", "none",
+    $argumentos = @($Jogo, "-rompath", $Roms, "-skip_gameinfo", "-window", "-video", "none", "-sound", "none",
         "-cfg_directory", "$pasta\cfg", "-nvram_directory", "$pasta\nvram", "-snapshot_directory", "$pasta\snap") + $extra
     $argumentos = $argumentos | ForEach-Object { if ($_ -match '\s') { '"' + $_.TrimEnd('\') + '"' } else { $_ } }
     Start-Process -FilePath $exe -ArgumentList $argumentos -WorkingDirectory $Motor -NoNewWindow -PassThru `
