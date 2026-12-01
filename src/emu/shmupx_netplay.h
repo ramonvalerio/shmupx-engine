@@ -39,6 +39,10 @@ void run_iteration(running_machine &machine);
 bool resimulating();
 // diagnóstico: tempo gasto pelos DSPs de som (ticks do OSD), no resumo da dupla
 void count_dsp_ticks(int64_t ticks);
+
+// diagnóstico (variável de ambiente SHMUPX_PROFILE): tempo de cada CPU emulada, impresso no fim
+bool profiling();
+void profile_add(const void *device, int64_t ticks);
 // fim do quadro (video_manager::frame_update)
 void frame_done();
 // tempo esperado de propósito pela sincronia (ticks do OSD) que o throttle não deve compensar

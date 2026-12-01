@@ -49,6 +49,7 @@
 
 #include <algorithm>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -430,6 +431,11 @@ bool g_resimulating = false;
 
 // tempo dos DSPs de som (ESP da Taito F3), em ticks do OSD: diagnóstico do custo de cada quadro
 int64_t g_dsp_ticks = 0;
+
+// SHMUPX_PROFILE: tempo de cada CPU emulada (o resto é vídeo, som e o laço), para achar o que pesa
+bool const g_profiling = std::getenv("SHMUPX_PROFILE") != nullptr;
+std::unordered_map<const void *, int64_t> g_profile;
+osd_ticks_t g_profile_start = 0;
 bool g_frame_done = false;
 int64_t g_forgiven_ticks = 0;
 
@@ -2078,6 +2084,8 @@ void synctest_iteration(running_machine &machine)
 
 void start(running_machine &machine)
 {
+	g_profile.clear();
+	g_profile_start = osd_ticks();
 	g = session();
 	g.machine = &machine;
 	g_resimulating = false;
@@ -2214,8 +2222,31 @@ void start(running_machine &machine)
 }
 
 
+void emit_profile(running_machine &machine)
+{
+	if (!g_profiling)
+		return;
+	double const per_ms = 1000.0 / double(osd_ticks_per_second());
+	double const frames = std::max(1.0, machine.time().as_double() * 60.0);
+	std::string list;
+	int64_t total = 0;
+	for (device_execute_interface &exec : execute_interface_enumerator(machine.root_device()))
+	{
+		auto const found = g_profile.find(&exec.device());
+		if (found == g_profile.end())
+			continue;
+		total += found->second;
+		list += string_format("%s{\"cpu\":\"%s\",\"ms_per_60hz_frame\":%.3f}", list.empty() ? "" : ",", exec.device().tag(), double(found->second) * per_ms / frames);
+	}
+	double const wall = double(osd_ticks() - g_profile_start) * per_ms;
+	std::fprintf(stdout, "SHMUPX_PROFILE {\"game\":\"%s\",\"emulated_s\":%.2f,\"wall_ms_per_60hz_frame\":%.3f,\"cpus_ms_per_60hz_frame\":%.3f,\"cpus\":[%s]}\n",
+			machine.system().name, machine.time().as_double(), wall / frames, double(total) * per_ms / frames, list.c_str());
+	std::fflush(stdout);
+}
+
 void stop(running_machine &machine)
 {
+	emit_profile(machine);
 	if (g.mode == run_mode::NET)
 	{
 		if (g.heard_peer && g.phase != phase_t::ENDED)
@@ -2273,6 +2304,18 @@ bool resimulating()
 void count_dsp_ticks(int64_t ticks)
 {
 	g_dsp_ticks += ticks;
+}
+
+
+bool profiling()
+{
+	return g_profiling;
+}
+
+
+void profile_add(const void *device, int64_t ticks)
+{
+	g_profile[device] += ticks;
 }
 
 
