@@ -428,11 +428,8 @@ struct session
 session g;
 bool g_resimulating = false;
 
-// Placas em que desenhar a tela não muda o estado do jogo: o quadro refeito não desenha (o próximo
-// quadro mostrado desenha a tela inteira de novo). Na PGM a tela sai da lista de sprites montada no
-// vblank e dos tilemaps. Só entra aqui placa que passa no SyncTest sem desenhar.
-const char *const s_no_draw_sources[] = { "/igs/pgm" };
-bool g_draw_on_resim = true;
+// tempo dos DSPs de som (ESP da Taito F3), em ticks do OSD: diagnóstico do custo de cada quadro
+int64_t g_dsp_ticks = 0;
 bool g_frame_done = false;
 int64_t g_forgiven_ticks = 0;
 
@@ -480,7 +477,7 @@ bool skipped_by_direct_copy(const char *name);
 
 bool ignored_item(const char *name)
 {
-	// a cópia direta pula os buffers de som (fora da janela usada) e os dispositivos só de som
+	// a cópia direta pula os buffers de som (fora da janela usada)
 	if (skipped_by_direct_copy(name))
 		return true;
 	for (const char *ignored : s_ignored_items)
@@ -736,27 +733,6 @@ struct sound_window
 };
 std::vector<sound_window> g_sound_windows;
 
-// Dispositivos só de som que ficam fora do rollback: não são guardados nem carregados a cada quadro,
-// não entram no CRC e não rodam nos quadros refeitos (o som desses quadros nem vai para a placa). O
-// DSP de efeitos ES5510 (ESP) da Taito F3 roda 160 instruções por amostra e tem 2 MB de DRAM. Se o
-// jogo ler esse estado de volta e mudar por isso, o SyncTest pega.
-const char *const s_audio_only_tags[] = { ":taito_en:esp" };
-
-// nome do item no save state: módulo/tag/índice/item
-bool audio_only_item(const char *name)
-{
-	const char *const tag = std::strchr(name, '/');
-	if (!tag)
-		return false;
-	for (const char *audio : s_audio_only_tags)
-	{
-		size_t const n = std::strlen(audio);
-		if (!std::strncmp(tag + 1, audio, n) && tag[1 + n] == '/')
-			return true;
-	}
-	return false;
-}
-
 bool sound_buffer_item(const char *name)
 {
 	const char *const last = std::strrchr(name, '/');
@@ -812,7 +788,7 @@ void add_region(uint8_t *data, size_t size, size_t offset)
 }
 
 // itens que mais pesam no estado (diagnóstico: o que custa guardar e carregar)
-void emit_heaviest_items(running_machine &machine, size_t windowed, size_t audio_only)
+void emit_heaviest_items(running_machine &machine, size_t windowed)
 {
 	std::vector<std::pair<size_t, std::string>> items;
 	for (int i = 0; i < machine.save().registration_count(); i++)
@@ -832,8 +808,8 @@ void emit_heaviest_items(running_machine &machine, size_t windowed, size_t audio
 		std::replace(name.begin(), name.end(), '\\', '/');
 		list += string_format("%s{\"item\":\"%s\",\"bytes\":%u}", list.empty() ? "" : ",", name, unsigned(items[i].first));
 	}
-	emit("\"event\":\"state_items\",\"direct_copy\":%s,\"sound_buffers\":%u,\"sound_buffer_bytes\":%u,\"audio_only_bytes\":%u,\"heaviest\":[%s]",
-			g_direct_copy ? "true" : "false", unsigned(g_sound_windows.size()), unsigned(windowed), unsigned(audio_only), list.c_str());
+	emit("\"event\":\"state_items\",\"direct_copy\":%s,\"sound_buffers\":%u,\"sound_buffer_bytes\":%u,\"heaviest\":[%s]",
+			g_direct_copy ? "true" : "false", unsigned(g_sound_windows.size()), unsigned(windowed), list.c_str());
 }
 
 void build_regions(running_machine &machine)
@@ -845,7 +821,7 @@ void build_regions(running_machine &machine)
 	std::map<std::string, std::map<std::string, const u32 *>> positions_of;
 	std::vector<sound_window> windows;
 	size_t offset = 32;
-	size_t windowed = 0, audio_only = 0;
+	size_t windowed = 0;
 	for (int i = 0; i < machine.save().registration_count(); i++)
 	{
 		void *base;
@@ -857,9 +833,7 @@ void build_regions(running_machine &machine)
 		size_t const total = size * blockcount;
 		uint8_t *data = reinterpret_cast<uint8_t *>(base);
 		auto const [group, item] = split_item(name);
-		if (audio_only_item(name))
-			audio_only += total;
-		else if (sound_buffer_item(name) && blockcount == 1)
+		if (sound_buffer_item(name) && blockcount == 1)
 		{
 			buffers_of[group].push_back(windows.size());
 			windows.push_back({ data, size, offset, valsize });
@@ -911,13 +885,13 @@ void build_regions(running_machine &machine)
 			if (std::memcmp(direct.data() + region.offset, reference.data() + region.offset, region.size))
 				g_direct_copy = false;
 	}
-	emit_heaviest_items(machine, windowed, audio_only);
+	emit_heaviest_items(machine, windowed);
 }
 
-// itens que a cópia direta pula: os buffers de som e os dispositivos só de som (fora do CRC)
+// itens que a cópia direta pula: os buffers de som (fora do CRC)
 bool skipped_by_direct_copy(const char *name)
 {
-	return audio_only_item(name) || sound_buffer_item(name);
+	return sound_buffer_item(name);
 }
 
 size_t extra_size()
@@ -2149,14 +2123,7 @@ void start(running_machine &machine)
 	g.blob_size = g.state_size + extra_size();
 	settle(machine, g.frame_attos);
 	build_regions(machine);
-	g_draw_on_resim = true;
-	{
-		std::string source = machine.system().type.source();
-		std::replace(source.begin(), source.end(), '\\', '/');
-		for (const char *no_draw : s_no_draw_sources)
-			if (source.find(no_draw) != std::string::npos)
-				g_draw_on_resim = false;
-	}
+	g_dsp_ticks = 0;
 	g.dump_dir = options.value(OPTION_SHMUPX_NETPLAY_DUMP);
 	CHECKSUM_INTERVAL = g.dump_dir.empty() ? 30 : 1;
 	g.next_checksum = CHECKSUM_INTERVAL;
@@ -2173,8 +2140,8 @@ void start(running_machine &machine)
 		g.synctest_crc.assign(HISTORY, 0);
 		g.synctest_inputs[0].assign(HISTORY, 0);
 		g.synctest_inputs[1].assign(HISTORY, 0);
-		emit("\"event\":\"synctest_start\",\"game\":\"%s\",\"depth\":%d,\"state_bytes\":%u,\"frame_ms\":%.3f,\"draw_on_resim\":%s",
-				machine.system().name, g.synctest_depth, unsigned(g.state_size), g.frame_ms, g_draw_on_resim ? "true" : "false");
+		emit("\"event\":\"synctest_start\",\"game\":\"%s\",\"depth\":%d,\"state_bytes\":%u,\"frame_ms\":%.3f",
+				machine.system().name, g.synctest_depth, unsigned(g.state_size), g.frame_ms);
 		return;
 	}
 
@@ -2264,10 +2231,11 @@ void stop(running_machine &machine)
 		for (int n : g.depth_hist)
 			depths += (depths.empty() ? "" : ",") + std::to_string(n);
 		emit("\"event\":\"summary\",\"frames\":%d,\"rollbacks\":%d,\"resimulated\":%d,\"max_rollback\":%d,\"stall_ms\":%d,\"desyncs\":%d,\"rtt\":%d,\"worst_rollback_ms\":%.2f,\"frame_ms\":%.3f,"
-				"\"slow_rollbacks\":%d,\"rollback_p50_ms\":%d,\"rollback_p95_ms\":%d,\"rollback_p99_ms\":%d,\"avg_save_ms\":%.3f,\"avg_load_ms\":%.3f,\"avg_resim_frame_ms\":%.3f,\"depths\":[%s]",
+				"\"slow_rollbacks\":%d,\"rollback_p50_ms\":%d,\"rollback_p95_ms\":%d,\"rollback_p99_ms\":%d,\"avg_save_ms\":%.3f,\"avg_load_ms\":%.3f,\"avg_resim_frame_ms\":%.3f,\"dsp_ms_per_frame\":%.3f,\"depths\":[%s]",
 				g.frame, g.rollbacks, g.resimulated, g.max_rollback, g.stalls, g.desyncs, int(g.rtt + 0.5f), g.worst_rollback_total, g.frame_ms,
 				g.slow_rollbacks, rollback_percentile(50), rollback_percentile(95), rollback_percentile(99),
 				g.save_n ? g.save_ms_sum / g.save_n : 0.0, g.load_n ? g.load_ms_sum / g.load_n : 0.0, g.resim_n ? g.resim_ms_sum / g.resim_n : 0.0,
+				(g.frame + g.resimulated) ? double(g_dsp_ticks) * 1000.0 / double(osd_ticks_per_second()) / double(g.frame + g.resimulated) : 0.0,
 				depths.c_str());
 		net::close();
 	}
@@ -2302,9 +2270,9 @@ bool resimulating()
 }
 
 
-bool draw_on_resim()
+void count_dsp_ticks(int64_t ticks)
 {
-	return g_draw_on_resim;
+	g_dsp_ticks += ticks;
 }
 
 
