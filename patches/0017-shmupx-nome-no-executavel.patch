@@ -1,0 +1,21 @@
+diff --git a/scripts/build/verinfo.py b/scripts/build/verinfo.py
+index 3bd67df..f20ec63 100644
+--- a/scripts/build/verinfo.py
++++ b/scripts/build/verinfo.py
+@@ -115,12 +115,12 @@ if __name__ == '__main__':
+             version=verfull,
+             major=vermajor, minor=verminor, build='0', subbuild='0',
+             author='MAMEdev and contributors',
+-            comments='Multi-purpose emulation framework',
+-            company='MAMEdev',
+-            filedesc='MAME',
++            comments='ShmupX Emulator (GPL-2.0+)',
++            company='ShmupX',
++            filedesc='ShmupX Emulator',
+             internal=internal,
+             original=options.executable,
+-            product=('MAME' if options.target == 'mame' else options.target),
++            product='ShmupX Emulator',
+             rdns=('org.mamedev.' + internal),
+             copyright='\u00a9 1997-2026 MAMEdev and contributors',
+             winfileflags=('0x0L' if verbuild == '0' else 'VS_FF_PRERELEASE'),
