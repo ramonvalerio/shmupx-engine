@@ -16,7 +16,9 @@ param(
     [string] $Rede = "40,10,2",
     # rollbacks mais longos que um quadro tolerados (%)
     [double] $MaxLentosPct = 1,
-    [double] $MaxP95Pct = 60
+    [double] $MaxP95Pct = 60,
+    # porta UDP do anfitrião (o convidado usa a seguinte): uma por jogo para certificar vários ao mesmo tempo
+    [int] $Porta = 47101
 )
 $ErrorActionPreference = "Stop"
 $exe = Join-Path $Motor "shmupx-engine.exe"
@@ -52,9 +54,9 @@ Write-Host "ok: $($resultado.checked) estados refeitos conferidos em $($resultad
 Write-Host "== Teste entre dois motores ($MinutosDupla min, rede simulada $Rede)"
 $chave = -join ((1..32) | ForEach-Object { "{0:x}" -f (Get-Random -Maximum 16) })
 $comum = @("-str", "$($MinutosDupla * 60)", "-shmupx_netplay_key", $chave, "-shmupx_netplay_autoinput", "-shmupx_netplay_simulate", $Rede)
-$host_ = Start-Motor "host" ($comum + @("-shmupx_netplay", "host", "-shmupx_netplay_port", "47101", "-shmupx_netplay_peer", "127.0.0.1:47102"))
+$host_ = Start-Motor "host" ($comum + @("-shmupx_netplay", "host", "-shmupx_netplay_port", "$Porta", "-shmupx_netplay_peer", "127.0.0.1:$($Porta + 1)"))
 Start-Sleep -Seconds 2
-$guest = Start-Motor "guest" ($comum + @("-shmupx_netplay", "guest", "-shmupx_netplay_port", "47102", "-shmupx_netplay_peer", "127.0.0.1:47101"))
+$guest = Start-Motor "guest" ($comum + @("-shmupx_netplay", "guest", "-shmupx_netplay_port", "$($Porta + 1)", "-shmupx_netplay_peer", "127.0.0.1:$Porta"))
 $host_.WaitForExit()
 $guest.WaitForExit()
 

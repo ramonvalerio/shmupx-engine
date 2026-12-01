@@ -1,0 +1,19 @@
+diff --git a/src/mame/taito/taito_f3_v.cpp b/src/mame/taito/taito_f3_v.cpp
+index 95f0bc0..10db463 100644
+--- a/src/mame/taito/taito_f3_v.cpp
++++ b/src/mame/taito/taito_f3_v.cpp
+@@ -538,6 +538,14 @@ void taito_f3_state::video_start()
+ 
+ 	save_item(NAME(m_control_0));
+ 	save_item(NAME(m_control_1));
++	// ShmupX: o que get_sprite_info() guarda ao desenhar vai no save state. O screen_update seguinte aplica
++	// m_flipscreen aos atributos dos tilemaps (que entram no estado) e m_sprite_bank escolhe o banco de sprites
++	// lido; fora do estado, o valor vinha da linha do tempo descartada no rollback (desync na dupla online).
++	save_item(NAME(m_flipscreen));
++	save_item(NAME(m_sprite_bank));
++	save_item(NAME(m_sprite_trails));
++	save_item(NAME(m_sprite_extra_planes));
++	save_item(NAME(m_sprite_pen_mask));
+ 
+ 	m_gfxdecode->gfx(0)->set_source(reinterpret_cast<u8 *>(m_charram.target()));
+ 	m_gfxdecode->gfx(1)->set_source(reinterpret_cast<u8 *>(m_pivot_ram.target()));
