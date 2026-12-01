@@ -1,0 +1,98 @@
+# Certificação da dupla online (docs/NETPLAY.md) numa máquina do GitHub por jogo: o motor da release
+# windows-latest, os ROMs do catálogo do Client e tools/netplay/certificar.ps1 (SyncTest + teste entre dois
+# motores). Um jogo por máquina, para um não pesar na fluidez do outro; jogos já certificados entram como base.
+name: certificar-dupla
+
+on:
+  workflow_dispatch:
+    inputs:
+      jogos:
+        description: "ROMs separados por espaço"
+        default: "sonicwi2 bgaregga batsugun androdun dariusg ddp3 ket raidendx samuraia zedblade"
+      minutos:
+        description: "Minutos do teste entre dois motores"
+        default: "30"
+      segundos_synctest:
+        description: "Segundos emulados do SyncTest"
+        default: "600"
+  push:
+    branches: ['certificacao/**']
+
+permissions:
+  contents: read
+
+jobs:
+  jogos:
+    runs-on: ubuntu-latest
+    outputs:
+      lista: ${{ steps.l.outputs.lista }}
+    steps:
+      - id: l
+        env:
+          JOGOS: ${{ inputs.jogos || 'sonicwi2 bgaregga batsugun androdun dariusg ddp3 ket raidendx samuraia zedblade' }}
+        run: echo "lista=$(echo $JOGOS | jq -Rc 'split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+
+  certificar:
+    needs: jogos
+    runs-on: windows-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        jogo: ${{ fromJson(needs.jogos.outputs.lista) }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Motor (release windows-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download windows-latest -R $env:GITHUB_REPOSITORY -p shmupx-engine-windows.zip -D baixado
+          Expand-Archive baixado/shmupx-engine-windows.zip motor
+          $exe = Get-ChildItem motor -Recurse -Filter shmupx-engine.exe | Select-Object -First 1
+          "MOTOR=$($exe.DirectoryName)" >> $env:GITHUB_ENV
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          "núcleos lógicos: $([Environment]::ProcessorCount)"
+
+      - name: ROMs (catálogo do Client)
+        run: |
+          $catalogo = Invoke-RestMethod https://shmupx.com/api/client/roms
+          $porRom = @{}
+          foreach ($p in $catalogo.PSObject.Properties) { $porRom[[IO.Path]::GetFileNameWithoutExtension($p.Value.download)] = $p.Value }
+          $jogo = $porRom['${{ matrix.jogo }}']
+          if (-not $jogo) { throw "${{ matrix.jogo }} não está no catálogo" }
+          New-Item -ItemType Directory roms | Out-Null
+          $urls = @($jogo.download) + @($jogo.require | Where-Object { $_ } | ForEach-Object { $catalogo.$_.download })
+          foreach ($u in $urls) { Invoke-WebRequest $u -OutFile (Join-Path roms ([IO.Path]::GetFileName($u))) }
+          Get-ChildItem roms | Format-Table Name, Length
+
+      - name: Certificar
+        id: cert
+        continue-on-error: true
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          pwsh -NoProfile -File tools/netplay/certificar.ps1 -Jogo ${{ matrix.jogo }} -Roms "$PWD\roms" -Motor $env:MOTOR `
+            -MinutosDupla ${{ inputs.minutos || '30' }} -SegundosSyncTest ${{ inputs.segundos_synctest || '600' }} *>&1 |
+            Tee-Object -FilePath "$env:RUNNER_TEMP\certificar.txt"
+          exit $LASTEXITCODE
+
+      - name: Resumo
+        if: always()
+        run: |
+          "### ${{ matrix.jogo }}: $(if ('${{ steps.cert.outcome }}' -eq 'success') { 'CERTIFICADO' } else { 'reprovado' })" >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          Get-Content "$env:RUNNER_TEMP\certificar.txt" -ErrorAction SilentlyContinue >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: certificar-${{ matrix.jogo }}
+          path: |
+            ${{ runner.temp }}/certificar.txt
+            ${{ runner.temp }}/shmupx-certificar-${{ matrix.jogo }}/**/*.log
