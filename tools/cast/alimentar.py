@@ -41,7 +41,8 @@ def main():
         out.flush()
         sent = len(data)
         idle = 0
-        while idle < 15 / delay:
+        # quem joga pode ficar parado na tela de resultado (o plugin pausa) até fechar o jogo
+        while idle < 180 / delay:
             time.sleep(delay)
             size = os.path.getsize(src)
             if size > sent:

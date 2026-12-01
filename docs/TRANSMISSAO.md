@@ -28,7 +28,9 @@ acrescentando o que chega da rede:
 2. em cada quadro-chave de quem joga, chega à mesma fronteira estável e compara o CRC do próprio estado
    com o de quem joga. Se divergir (`desync`), carrega o quadro-chave e segue dali;
 3. mantém ~1,5 s de folga (90 quadros recebidos à frente). Com mais de 3 s, ao entrar no meio da partida
-   ou depois de uma espera, acelera sem som até voltar à folga (`catchup` / `live`). Sem dados, espera
+   ou depois de uma espera, acelera sem som até voltar à folga (`catchup` / `live`): sem esperar o relógio,
+   mas desenhando todo quadro (o avanço rápido do MAME pula quadros sem desenhar, e drivers como o da PGM
+   mudam o estado do jogo ao desenhar). Sem dados, espera
    (`buffering`) e só volta com metade da folga;
 4. quando quem joga fecha o jogo (`END`), a imagem fica no último quadro (`ended`).
 
@@ -78,7 +80,12 @@ Linhas `SHMUPX_CAST {json}` na saída padrão:
 
 ## Testar
 
-`tools/cast/testar.ps1` grava uma partida com entradas geradas (`-shmupx_netplay_autoinput`), refaz no
-modo telespectador desde o começo e a partir de um quadro-chave do meio, e confere que não houve
-`desync`. `tools/cast/stream.py` lista os registros de um `stream.bin` e corta o arquivo a partir de um
-quadro-chave.
+`python tools/cast/testar.py --motor dist/teste --jogos ddonpach sonicwi2 --segundos 90 --entrar 25`
+roda quem joga (ranked com entradas geradas, `-shmupx_netplay_autoinput`) e quem assiste ao mesmo tempo.
+O `alimentar.py` faz o papel do relay: quem assiste entra no meio, desde o último quadro-chave completo,
+e recebe o resto enquanto o arquivo cresce. O teste passa se quem assiste sincroniza, chega ao fim
+(`ended`) e não tem `desync` nem `error`. `tools/cast/stream.py` lista os registros de um `stream.bin` e
+corta o arquivo a partir de um quadro-chave.
+
+O teste ponta a ponta com o Client (envio, relay e recepção de verdade) fica no Client:
+`steam::transmissao::tests::transmissao_ponta_a_ponta` (ignorado; precisa do `shmupx-cast` local).

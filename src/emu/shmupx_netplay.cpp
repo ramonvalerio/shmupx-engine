@@ -2621,7 +2621,9 @@ void cast_prepare_next()
 	}
 }
 
-// longe demais do que já chegou (ao entrar, depois de esperar): acelera, sem som, até a folga
+// longe demais do que já chegou (ao entrar, depois de esperar): acelera, sem som, até a folga. Sem
+// esperar o relógio, mas desenhando todo quadro: o avanço rápido do MAME pula quadros sem desenhar, e
+// vários drivers mudam estado do jogo ao desenhar (o rowscroll da PGM divergia)
 void cast_speed(running_machine &machine)
 {
 	cast_session &s = *g_cast;
@@ -2630,14 +2632,14 @@ void cast_speed(running_machine &machine)
 	if (!s.ffwd && ahead > CAST_CATCHUP)
 	{
 		s.ffwd = true;
-		machine.video().set_fastforward(true);
+		machine.video().set_throttled(false);
 		machine.sound().ui_mute(true);
 		cast_emit("\"event\":\"catchup\",\"latch\":%u,\"ahead\":%u", s.latch, ahead);
 	}
 	else if (s.ffwd && ahead <= CAST_BUFFER)
 	{
 		s.ffwd = false;
-		machine.video().set_fastforward(false);
+		machine.video().set_throttled(true);
 		machine.sound().ui_mute(false);
 		cast_emit("\"event\":\"live\",\"latch\":%u", s.latch);
 	}
@@ -2722,7 +2724,7 @@ void cast_in_boundary(running_machine &machine)
 			if (s.ffwd)
 			{
 				s.ffwd = false;
-				machine.video().set_fastforward(false);
+				machine.video().set_throttled(true);
 				machine.sound().ui_mute(false);
 			}
 			cast_emit("\"event\":\"ended\",\"latch\":%u,\"desyncs\":%u", s.latch, s.desyncs);
