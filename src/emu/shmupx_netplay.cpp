@@ -48,11 +48,17 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -515,6 +521,26 @@ uint32_t state_crc(const std::vector<uint8_t> &state)
 uint32_t crc_of_string(const std::string &text)
 {
 	return crc_of(text.data(), text.size());
+}
+
+// os dados de todos os ROMs do jogo (os dois motores têm que ter exatamente os mesmos)
+uint32_t rom_hash(running_machine &machine)
+{
+	std::vector<std::pair<std::string, memory_region *>> regions;
+	for (auto &region : machine.memory().regions())
+		regions.emplace_back(region.first, region.second.get());
+	std::sort(regions.begin(), regions.end(), [] (auto const &a, auto const &b) { return a.first < b.first; });
+	uLong crc = crc32(0L, Z_NULL, 0);
+	for (auto const &[name, region] : regions)
+	{
+		crc = crc32(crc, reinterpret_cast<const Bytef *>(name.data()), uInt(name.size()));
+		if (region->base() && region->bytes())
+		{
+			uint32_t const region_crc = crc_of(region->base(), region->bytes());
+			crc = crc32(crc, reinterpret_cast<const Bytef *>(&region_crc), sizeof(region_crc));
+		}
+	}
+	return uint32_t(crc);
 }
 
 int idx(int frame) { return frame & (HISTORY - 1); }
@@ -1932,6 +1958,780 @@ void synctest_iteration(running_machine &machine)
 	}
 }
 
+
+//**************************************************************************
+//  TRANSMISSÃO DA PARTIDA (modo telespectador)
+//**************************************************************************
+
+// -shmupx_cast_out <pasta>: quem joga grava em <pasta>/stream.bin (o arquivo só cresce) os valores das
+// portas de entrada travados a cada quadro e, a cada ~15 s, um quadro-chave: o estado da máquina numa
+// fronteira de quadro estável, como a da dupla. O ShmupX Client manda o arquivo para quem assiste. O
+// jogo de quem joga não muda: o laço continua o offline, as portas são as que ele mesmo calculou, a
+// gravação e a compressão vão para outra thread; o quadro-chave custa o mesmo que um quadro da dupla.
+//
+// -shmupx_cast_in <pasta>: quem assiste lê <pasta>/stream.bin (o Client acrescenta o que chega),
+// carrega um quadro-chave e, como o -playback do MAME, põe nas portas os valores gravados, quadro a
+// quadro: a partida se refaz igual, com a imagem e o som do próprio motor. Em cada quadro-chave compara
+// o CRC do próprio estado com o de quem joga e, se divergir, carrega o quadro-chave. Atrás demais (ao
+// entrar ou depois de esperar dados), acelera até a folga; sem dados, espera.
+//
+// Arquivo (little-endian): cabeçalho "SXCS", protocolo, versão do motor, hash dos ROMs, tamanho do
+// quadro-chave, portas, campos dinâmicos e o nome do jogo; depois os registros:
+//   1 INPUT   quadro u32, n u8, n x (porta u8, padrão u32, digital u32)   todo quadro, só as portas que mudaram
+//   2 KEYMARK quadro u32                    quadro-chave tirado na fronteira logo depois deste quadro
+//   3 KEYDATA quadro u32, crc u32, tamanho u32, comprimido u32, dados    chega depois (comprimido à parte)
+//   4 END     quadro u32                    quem joga fechou o jogo
+
+constexpr uint32_t CAST_MAGIC = 0x53435853;         // "SXCS"
+constexpr uint32_t CAST_PROTOCOL = 1;
+constexpr uint32_t CAST_KEY_INTERVAL = 60 * 15;     // quadros entre quadros-chave
+constexpr uint32_t CAST_BUFFER = 90;                // folga de quem assiste (quadros recebidos à frente)
+constexpr uint32_t CAST_CATCHUP = CAST_BUFFER + 90; // acima disto quem assiste acelera até a folga
+constexpr size_t CAST_HEADER = 25;                  // sem o nome do jogo
+constexpr size_t CAST_MAX_PORTS = 255;
+
+enum : uint8_t { REC_INPUT = 1, REC_KEYMARK = 2, REC_KEYDATA = 3, REC_END = 4 };
+enum class cast_mode { OUT, IN };
+
+// o último valor visto por cada campo dinâmico (as linhas que as portas acionam ao mudar) não entra no
+// save state; vai junto com o quadro-chave
+struct dynfield_oldval_tag { friend constexpr auto member_of(dynfield_oldval_tag); };
+template struct private_member<dynfield_oldval_tag, &dynamic_field::m_oldval>;
+
+struct cast_change
+{
+	uint8_t port;
+	uint32_t def;
+	uint32_t dig;
+};
+
+struct cast_keydata
+{
+	uint32_t crc = 0;
+	uint32_t raw = 0;
+	std::vector<uint8_t> packed;
+};
+
+struct cast_check
+{
+	bool ok = false;        // a fronteira assentou e o estado foi guardado
+	uint32_t crc = 0;
+};
+
+struct cast_session
+{
+	cast_mode mode = cast_mode::OUT;
+	std::string path;
+	uint32_t version = 0;
+	uint32_t romhash = 0;
+	size_t key_size = 0;                    // blob da dupla + portas + campos dinâmicos
+	std::vector<ioport_port *> ports;
+	std::unordered_map<const ioport_port *, size_t> port_index;
+	std::vector<dynamic_field *> dynfields;
+	std::vector<uint32_t> def, dig;         // portas: valores do último quadro travado (quem assiste: do próximo)
+	uint32_t latch = 0;                     // quadros travados (numeração de quem joga)
+	bool latched = false;                   // este passo do laço travou as portas: fronteira de quadro
+	bool failed = false;
+
+	// quem joga
+	bool autoinput = false;
+	std::vector<cast_change> changes;
+	uint32_t next_key = 1;
+	std::FILE *out = nullptr;
+	std::thread worker;
+	std::mutex lock;
+	std::condition_variable wake;
+	std::vector<uint8_t> pending;                                   // bytes a gravar
+	std::deque<std::pair<uint32_t, std::vector<uint8_t>>> jobs;     // quadros-chave a comprimir
+	bool quit = false;
+	bool write_failed = false;
+	uint32_t keyframes = 0;
+
+	// quem assiste
+	std::FILE *in = nullptr;
+	std::vector<uint8_t> inbuf;
+	size_t inpos = 0;
+	bool header_ok = false;
+	bool synced = false;
+	bool any_input = false;
+	uint32_t input_base = 0;                // quadro de inputs.front()
+	std::deque<std::vector<cast_change>> inputs;
+	std::map<uint32_t, bool> keymarks;
+	std::map<uint32_t, cast_keydata> keydata;
+	std::map<uint32_t, cast_check> checks;  // CRC do próprio estado nos quadros-chave à espera do de quem joga
+	int64_t end_latch = -1;
+	bool rebuffer = false;
+	bool ffwd = false;
+	bool ended_reported = false;
+	uint32_t desyncs = 0;
+	uint32_t loads = 0;
+};
+
+std::unique_ptr<cast_session> g_cast;
+
+void cast_emit(const char *format, ...)
+{
+	char body[512];
+	va_list args;
+	va_start(args, format);
+	std::vsnprintf(body, sizeof(body), format, args);
+	va_end(args);
+	std::fprintf(stdout, "SHMUPX_CAST {%s}\n", body);
+	std::fflush(stdout);
+}
+
+void put16(std::vector<uint8_t> &v, uint16_t x) { v.push_back(uint8_t(x)); v.push_back(uint8_t(x >> 8)); }
+void put32(std::vector<uint8_t> &v, uint32_t x) { put16(v, uint16_t(x)); put16(v, uint16_t(x >> 16)); }
+uint16_t get16(const uint8_t *p) { return uint16_t(p[0] | (p[1] << 8)); }
+uint32_t get32(const uint8_t *p) { return uint32_t(get16(p)) | (uint32_t(get16(p + 2)) << 16); }
+
+size_t cast_extra_size()
+{
+	return g_cast->ports.size() * 8 + g_cast->dynfields.size() * 4;
+}
+
+// quem assiste: não dá para seguir (motor ou ROM diferentes, arquivo estragado); o Client avisa e fecha
+void cast_fail(running_machine &machine, const char *reason)
+{
+	cast_session &s = *g_cast;
+	if (s.failed)
+		return;
+	s.failed = true;
+	cast_emit("\"event\":\"error\",\"reason\":\"%s\",\"latch\":%u", reason, s.latch);
+	if (s.mode == cast_mode::IN)
+		machine.schedule_exit();
+}
+
+// estado da máquina numa fronteira estável + as portas e campos dinâmicos; false se a fronteira não
+// assentou (quem joga tenta no quadro seguinte; quem assiste já divergiu)
+bool cast_snapshot(running_machine &machine, std::vector<uint8_t> &blob)
+{
+	cast_session &s = *g_cast;
+	if (!settle(machine, g.frame_attos))
+		return false;
+	if (!save_into(machine, blob))
+		return false;
+	// como quem carrega o estado (o escalonador reaplica as suspensões das CPUs no próximo passo)
+	mark_suspend_changes(machine);
+	size_t const base = blob.size();
+	blob.resize(base + cast_extra_size());
+	uint8_t *p = blob.data() + base;
+	for (ioport_port *port : s.ports)
+	{
+		uint32_t const def = port->live().defvalue;
+		uint32_t const dig = port->live().digital;
+		std::memcpy(p, &def, 4);
+		std::memcpy(p + 4, &dig, 4);
+		p += 8;
+	}
+	for (dynamic_field *field : s.dynfields)
+	{
+		uint32_t const old = field->*member_of(dynfield_oldval_tag{});
+		std::memcpy(p, &old, 4);
+		p += 4;
+	}
+	return true;
+}
+
+// O que vale para quem joga e para quem assiste: o estado guardado igual ao da dupla, as portas na
+// ordem do motor e a identidade (versão do motor, ROMs, jogo).
+bool cast_init(running_machine &machine)
+{
+	cast_session &s = *g_cast;
+	screen_device *screen = screen_device_enumerator(machine.root_device()).first();
+	if (!screen)
+	{
+		cast_fail(machine, "no_screen");
+		return false;
+	}
+	g.frame_attos = screen->frame_period().as_attoseconds();
+	if (machine.save().registration_count() == 0)
+	{
+		cast_fail(machine, "no_save_state");
+		return false;
+	}
+
+	build_fieldmap(machine);
+	g.state_size = compute_state_size(machine);
+	for (device_rtc_interface &rtc : rtc_interface_enumerator(machine.root_device()))
+		g.rtcs.push_back(&rtc);
+	g_execs.clear();
+	for (device_execute_interface &exec : execute_interface_enumerator(machine.root_device()))
+		g_execs.push_back(&exec);
+	g.blob_size = g.state_size + extra_size();
+	build_regions(machine);
+	find_ignored_ranges(machine);
+
+	for (auto &port : machine.ioport().ports())
+	{
+		s.port_index[port.second.get()] = s.ports.size();
+		s.ports.push_back(port.second.get());
+		for (dynamic_field &field : port.second->live().readlist)
+			s.dynfields.push_back(&field);
+		for (dynamic_field &field : port.second->live().writelist)
+			s.dynfields.push_back(&field);
+	}
+	if (s.ports.size() > CAST_MAX_PORTS || s.dynfields.size() > 0xffff)
+	{
+		cast_fail(machine, "too_many_ports");
+		return false;
+	}
+	for (ioport_port *port : s.ports)
+	{
+		s.def.push_back(port->live().defvalue);
+		s.dig.push_back(port->live().digital);
+	}
+	s.key_size = g.blob_size + cast_extra_size();
+	s.version = crc_of_string(std::string("shmupx-cast/") + std::to_string(CAST_PROTOCOL) + "/" + __DATE__ + " " + __TIME__);
+	s.romhash = rom_hash(machine);
+	return true;
+}
+
+
+//-------------------------------------------------
+//  quem joga
+//-------------------------------------------------
+
+void cast_append(const std::vector<uint8_t> &bytes)
+{
+	cast_session &s = *g_cast;
+	std::lock_guard<std::mutex> guard(s.lock);
+	s.pending.insert(s.pending.end(), bytes.begin(), bytes.end());
+}
+
+// grava o arquivo a cada ~100 ms e comprime os quadros-chave, fora da thread do jogo
+void cast_worker(cast_session *session)
+{
+	cast_session &s = *session;
+	for (;;)
+	{
+		std::vector<uint8_t> out;
+		std::pair<uint32_t, std::vector<uint8_t>> job;
+		bool have_job = false;
+		bool done = false;
+		{
+			std::unique_lock<std::mutex> guard(s.lock);
+			s.wake.wait_for(guard, std::chrono::milliseconds(100), [&s] { return s.quit || !s.jobs.empty(); });
+			if (!s.jobs.empty())
+			{
+				job = std::move(s.jobs.front());
+				s.jobs.pop_front();
+				have_job = true;
+			}
+			out.swap(s.pending);
+			done = s.quit && !have_job;
+		}
+		if (!out.empty() && s.out && !s.write_failed)
+		{
+			if (std::fwrite(out.data(), 1, out.size(), s.out) != out.size() || std::fflush(s.out) != 0)
+				s.write_failed = true;
+		}
+		if (have_job)
+		{
+			std::vector<uint8_t> const &raw = job.second;
+			uLongf packed = compressBound(uLong(raw.size()));
+			std::vector<uint8_t> record(17 + packed);
+			if (compress2(record.data() + 17, &packed, raw.data(), uLong(raw.size()), 6) == Z_OK)
+			{
+				record.resize(17 + packed);
+				std::vector<uint8_t> head;
+				head.push_back(REC_KEYDATA);
+				put32(head, job.first);
+				put32(head, state_crc(raw));
+				put32(head, uint32_t(raw.size()));
+				put32(head, uint32_t(packed));
+				std::copy(head.begin(), head.end(), record.begin());
+				std::lock_guard<std::mutex> guard(s.lock);
+				s.pending.insert(s.pending.end(), record.begin(), record.end());
+			}
+		}
+		if (done)
+			break;
+	}
+}
+
+void cast_out_start(running_machine &machine, const std::string &folder)
+{
+	cast_session &s = *g_cast;
+	s.mode = cast_mode::OUT;
+	s.path = folder + "/stream.bin";
+	if (!cast_init(machine))
+		return;
+	s.out = net::open_file(s.path, true);
+	if (!s.out)
+	{
+		cast_fail(machine, "open_failed");
+		return;
+	}
+	s.autoinput = machine.options().bool_value(OPTION_SHMUPX_NETPLAY_AUTOINPUT);
+
+	std::vector<uint8_t> header;
+	put32(header, CAST_MAGIC);
+	put32(header, CAST_PROTOCOL);
+	put32(header, s.version);
+	put32(header, s.romhash);
+	put32(header, uint32_t(s.key_size));
+	put16(header, uint16_t(s.ports.size()));
+	put16(header, uint16_t(s.dynfields.size()));
+	std::string const name = machine.system().name;
+	header.push_back(uint8_t(std::min<size_t>(name.size(), 255)));
+	header.insert(header.end(), name.begin(), name.begin() + std::min<size_t>(name.size(), 255));
+	cast_append(header);
+	s.worker = std::thread(cast_worker, &s);
+	cast_emit("\"event\":\"cast_out\",\"game\":\"%s\",\"key_bytes\":%u,\"ports\":%u", machine.system().name, unsigned(s.key_size), unsigned(s.ports.size()));
+}
+
+void cast_out_boundary(running_machine &machine)
+{
+	cast_session &s = *g_cast;
+	if (s.failed || s.latch < s.next_key)
+		return;
+	std::vector<uint8_t> blob;
+	if (!cast_snapshot(machine, blob))
+		return;     // a fronteira não assentou: tenta no próximo quadro
+	s.next_key = s.latch + CAST_KEY_INTERVAL;
+	s.keyframes++;
+	std::vector<uint8_t> mark;
+	mark.push_back(REC_KEYMARK);
+	put32(mark, s.latch);
+	{
+		std::lock_guard<std::mutex> guard(s.lock);
+		s.pending.insert(s.pending.end(), mark.begin(), mark.end());
+		s.jobs.emplace_back(s.latch, std::move(blob));
+	}
+	s.wake.notify_one();
+}
+
+void cast_out_stop()
+{
+	cast_session &s = *g_cast;
+	if (s.worker.joinable())
+	{
+		std::vector<uint8_t> end;
+		end.push_back(REC_END);
+		put32(end, s.latch);
+		{
+			std::lock_guard<std::mutex> guard(s.lock);
+			s.pending.insert(s.pending.end(), end.begin(), end.end());
+			s.quit = true;
+		}
+		s.wake.notify_one();
+		s.worker.join();
+	}
+	if (s.out)
+		std::fclose(s.out);
+	s.out = nullptr;
+	cast_emit("\"event\":\"cast_end\",\"latches\":%u,\"keyframes\":%u,\"write_failed\":%s", s.latch, s.keyframes, s.write_failed ? "true" : "false");
+}
+
+
+//-------------------------------------------------
+//  quem assiste
+//-------------------------------------------------
+
+uint32_t cast_inputs_end()
+{
+	return g_cast->input_base + uint32_t(g_cast->inputs.size());
+}
+
+bool cast_have(uint32_t latch)
+{
+	cast_session &s = *g_cast;
+	return s.any_input && latch >= s.input_base && latch < cast_inputs_end();
+}
+
+bool cast_at_end()
+{
+	cast_session &s = *g_cast;
+	return s.end_latch >= 0 && int64_t(s.latch) >= s.end_latch;
+}
+
+// o quadro-chave mais recente com os controles dos quadros seguintes
+int64_t cast_joinable()
+{
+	cast_session &s = *g_cast;
+	if (!s.any_input)
+		return -1;
+	for (auto it = s.keydata.rbegin(); it != s.keydata.rend(); ++it)
+		if (it->first + 1 >= s.input_base)
+			return it->first;
+	return -1;
+}
+
+void cast_parse(running_machine &machine)
+{
+	cast_session &s = *g_cast;
+	while (!s.failed)
+	{
+		const uint8_t *p = s.inbuf.data() + s.inpos;
+		size_t const avail = s.inbuf.size() - s.inpos;
+		if (!s.header_ok)
+		{
+			if (avail < CAST_HEADER || avail < CAST_HEADER + p[24])
+				break;
+			std::string const name(reinterpret_cast<const char *>(p + CAST_HEADER), p[24]);
+			if (get32(p) != CAST_MAGIC || get32(p + 4) != CAST_PROTOCOL)
+				return cast_fail(machine, "bad_stream");
+			if (get32(p + 8) != s.version)
+				return cast_fail(machine, "version_mismatch");
+			if (name != machine.system().name)
+				return cast_fail(machine, "game_mismatch");
+			if (get32(p + 12) != s.romhash)
+				return cast_fail(machine, "rom_mismatch");
+			if (get32(p + 16) != s.key_size || get16(p + 20) != s.ports.size() || get16(p + 22) != s.dynfields.size())
+				return cast_fail(machine, "state_mismatch");
+			s.header_ok = true;
+			s.inpos += CAST_HEADER + p[24];
+			continue;
+		}
+		if (avail < 5)
+			break;
+		uint8_t const type = p[0];
+		uint32_t const latch = get32(p + 1);
+		if (type == REC_INPUT)
+		{
+			if (avail < 6 || avail < 6 + size_t(p[5]) * 9)
+				break;
+			std::vector<cast_change> changes(p[5]);
+			for (size_t i = 0; i < changes.size(); i++)
+			{
+				const uint8_t *q = p + 6 + i * 9;
+				changes[i] = { q[0], get32(q + 1), get32(q + 5) };
+				if (changes[i].port >= s.ports.size())
+					return cast_fail(machine, "bad_stream");
+			}
+			s.inpos += 6 + changes.size() * 9;
+			if (!s.any_input)
+			{
+				s.any_input = true;
+				s.input_base = latch;
+			}
+			if (latch == cast_inputs_end())
+				s.inputs.push_back(std::move(changes));
+			else if (latch > cast_inputs_end())
+				return cast_fail(machine, "stream_gap");
+		}
+		else if (type == REC_KEYMARK)
+		{
+			s.keymarks[latch] = true;
+			s.inpos += 5;
+		}
+		else if (type == REC_KEYDATA)
+		{
+			if (avail < 17)
+				break;
+			uint32_t const packed = get32(p + 13);
+			if (avail < 17 + size_t(packed))
+				break;
+			cast_keydata &kd = s.keydata[latch];
+			kd.crc = get32(p + 5);
+			kd.raw = get32(p + 9);
+			kd.packed.assign(p + 17, p + 17 + packed);
+			s.inpos += 17 + size_t(packed);
+		}
+		else if (type == REC_END)
+		{
+			s.end_latch = latch;
+			s.inpos += 5;
+		}
+		else
+		{
+			return cast_fail(machine, "bad_stream");
+		}
+	}
+	// descarta o que já foi lido
+	if (s.inpos > (1 << 20))
+	{
+		s.inbuf.erase(s.inbuf.begin(), s.inbuf.begin() + s.inpos);
+		s.inpos = 0;
+	}
+}
+
+void cast_read(running_machine &machine)
+{
+	cast_session &s = *g_cast;
+	if (s.failed)
+		return;
+	if (!s.in)
+	{
+		s.in = net::open_file(s.path, false);
+		if (!s.in)
+			return;
+	}
+	uint8_t buffer[65536];
+	for (;;)
+	{
+		size_t const got = std::fread(buffer, 1, sizeof(buffer), s.in);
+		if (got > 0)
+			s.inbuf.insert(s.inbuf.end(), buffer, buffer + got);
+		if (got < sizeof(buffer))
+		{
+			std::clearerr(s.in);   // o arquivo ainda vai crescer
+			break;
+		}
+	}
+	cast_parse(machine);
+}
+
+// espera os dados sem travar a janela; o tempo esperado não é compensado depois acelerando o jogo
+template <typename Ready>
+void cast_wait(running_machine &machine, Ready ready, const char *state)
+{
+	cast_session &s = *g_cast;
+	if (ready())
+		return;
+	osd_ticks_t const before = osd_ticks();
+	uint32_t const started = net::now_ms();
+	bool reported = false;
+	while (!machine.exit_pending() && !s.failed)
+	{
+		cast_read(machine);
+		if (ready())
+			break;
+		if (!reported && net::now_ms() - started >= 300)
+		{
+			cast_emit("\"event\":\"%s\",\"latch\":%u", state, s.latch);
+			reported = true;
+		}
+		pump_window();
+		net::idle_ms(4);
+	}
+	if (reported && ready())
+		cast_emit("\"event\":\"playing\",\"latch\":%u", s.latch);
+	g_forgiven_ticks += int64_t(osd_ticks() - before);
+}
+
+// carrega o quadro-chave de quem joga: a máquina vai para a fronteira logo depois daquele quadro
+bool cast_load(running_machine &machine, uint32_t latch)
+{
+	cast_session &s = *g_cast;
+	auto const found = s.keydata.find(latch);
+	if (found == s.keydata.end())
+		return false;
+	cast_keydata const &kd = found->second;
+	std::vector<uint8_t> raw(kd.raw);
+	uLongf size = kd.raw;
+	if (kd.raw != s.key_size || uncompress(raw.data(), &size, kd.packed.data(), uLong(kd.packed.size())) != Z_OK || size != kd.raw || state_crc(raw) != kd.crc)
+	{
+		cast_fail(machine, "keyframe_corrupt");
+		return false;
+	}
+	std::vector<uint8_t> blob(raw.begin(), raw.begin() + g.blob_size);
+	if (!load_from(machine, blob, true))
+	{
+		cast_fail(machine, "keyframe_load_failed");
+		return false;
+	}
+	const uint8_t *p = raw.data() + g.blob_size;
+	for (size_t i = 0; i < s.ports.size(); i++, p += 8)
+	{
+		s.def[i] = get32(p);
+		s.dig[i] = get32(p + 4);
+		s.ports[i]->live().defvalue = s.def[i];
+		s.ports[i]->live().digital = s.dig[i];
+	}
+	for (dynamic_field *field : s.dynfields)
+	{
+		field->*member_of(dynfield_oldval_tag{}) = get32(p);
+		p += 4;
+	}
+	mark_suspend_changes(machine);
+	s.latch = latch;
+	s.synced = true;
+	s.loads++;
+	s.checks.clear();
+	return true;
+}
+
+// a cada quadro-chave de quem joga: a mesma fronteira estável e o CRC do próprio estado
+void cast_check_here(running_machine &machine)
+{
+	cast_session &s = *g_cast;
+	std::vector<uint8_t> blob;
+	cast_check check;
+	check.ok = cast_snapshot(machine, blob);
+	if (check.ok)
+		check.crc = state_crc(blob);
+	s.checks[s.latch] = check;
+}
+
+// compara com o CRC de quem joga; divergiu: o estado de quem joga vale e a partida segue dali
+void cast_compare(running_machine &machine)
+{
+	cast_session &s = *g_cast;
+	for (auto it = s.checks.begin(); it != s.checks.end(); )
+	{
+		auto const kd = s.keydata.find(it->first);
+		if (kd == s.keydata.end())
+		{
+			++it;
+			continue;
+		}
+		if (it->second.ok && it->second.crc == kd->second.crc)
+		{
+			it = s.checks.erase(it);
+			continue;
+		}
+		uint32_t const latch = it->first;
+		s.desyncs++;
+		cast_emit("\"event\":\"desync\",\"latch\":%u,\"behind\":%u", latch, s.latch - latch);
+		cast_load(machine, latch);
+		return;
+	}
+}
+
+void cast_prepare_next()
+{
+	cast_session &s = *g_cast;
+	if (!cast_have(s.latch + 1))
+		return;
+	for (cast_change const &change : s.inputs[s.latch + 1 - s.input_base])
+	{
+		s.def[change.port] = change.def;
+		s.dig[change.port] = change.dig;
+	}
+}
+
+// longe demais do que já chegou (ao entrar, depois de esperar): acelera, sem som, até a folga
+void cast_speed(running_machine &machine)
+{
+	cast_session &s = *g_cast;
+	uint32_t const end = cast_inputs_end();
+	uint32_t const ahead = end > s.latch + 1 ? end - 1 - s.latch : 0;
+	if (!s.ffwd && ahead > CAST_CATCHUP)
+	{
+		s.ffwd = true;
+		machine.video().set_fastforward(true);
+		machine.sound().ui_mute(true);
+		cast_emit("\"event\":\"catchup\",\"latch\":%u,\"ahead\":%u", s.latch, ahead);
+	}
+	else if (s.ffwd && ahead <= CAST_BUFFER)
+	{
+		s.ffwd = false;
+		machine.video().set_fastforward(false);
+		machine.sound().ui_mute(false);
+		cast_emit("\"event\":\"live\",\"latch\":%u", s.latch);
+	}
+}
+
+// solta o que não serve mais: controles antes do quadro atual (ou do quadro-chave ainda sem
+// comparação) e quadros-chave antigos
+void cast_trim()
+{
+	cast_session &s = *g_cast;
+	uint32_t keep = s.latch;
+	if (!s.checks.empty())
+		keep = std::min(keep, s.checks.begin()->first);
+	while (!s.inputs.empty() && s.input_base < keep)
+	{
+		s.inputs.pop_front();
+		s.input_base++;
+	}
+	while (s.keydata.size() > 1 && s.keydata.begin()->first < keep)
+		s.keydata.erase(s.keydata.begin());
+	while (!s.keymarks.empty() && s.keymarks.begin()->first < keep)
+		s.keymarks.erase(s.keymarks.begin());
+}
+
+void cast_in_start(running_machine &machine, const std::string &folder)
+{
+	cast_session &s = *g_cast;
+	s.mode = cast_mode::IN;
+	s.path = folder + "/stream.bin";
+	if (!cast_init(machine))
+		return;
+	cast_emit("\"event\":\"cast_in\",\"game\":\"%s\",\"key_bytes\":%u", machine.system().name, unsigned(s.key_size));
+}
+
+void cast_in_boundary(running_machine &machine)
+{
+	cast_session &s = *g_cast;
+	cast_read(machine);
+	if (s.failed)
+		return;
+
+	if (!s.synced)
+	{
+		// a janela fica no primeiro quadro até chegar um quadro-chave
+		cast_wait(machine, [] { return g_cast->failed || cast_joinable() >= 0; }, "waiting");
+		int64_t const latch = cast_joinable();
+		if (s.failed || latch < 0 || !cast_load(machine, uint32_t(latch)))
+			return;
+		cast_emit("\"event\":\"synced\",\"latch\":%u", s.latch);
+	}
+	else
+	{
+		// os controles do próximo quadro (e o KEYMARK deste, que vem antes deles no arquivo); sem
+		// nada à frente, espera juntar metade da folga antes de seguir
+		if (!cast_have(s.latch + 1) && !cast_at_end())
+			s.rebuffer = true;
+		cast_wait(machine, [&s] {
+			if (s.failed || cast_at_end())
+				return true;
+			if (!cast_have(s.latch + 1))
+				return false;
+			return !s.rebuffer || s.end_latch >= 0 || cast_inputs_end() - 1 - s.latch >= CAST_BUFFER / 2;
+		}, "buffering");
+		s.rebuffer = false;
+		if (s.failed || machine.exit_pending())
+			return;
+		auto const mark = s.keymarks.find(s.latch);
+		if (mark != s.keymarks.end())
+		{
+			cast_check_here(machine);
+			s.keymarks.erase(mark);
+		}
+		cast_compare(machine);
+	}
+
+	if (cast_at_end())
+	{
+		// quem joga fechou o jogo: a imagem fica no último quadro até fechar a janela
+		if (!s.ended_reported)
+		{
+			s.ended_reported = true;
+			if (s.ffwd)
+			{
+				s.ffwd = false;
+				machine.video().set_fastforward(false);
+				machine.sound().ui_mute(false);
+			}
+			cast_emit("\"event\":\"ended\",\"latch\":%u,\"desyncs\":%u", s.latch, s.desyncs);
+		}
+		cast_wait(machine, [] { return false; }, "ended_idle");
+		return;
+	}
+	cast_prepare_next();
+	cast_speed(machine);
+	cast_trim();
+}
+
+void cast_in_stop()
+{
+	cast_session &s = *g_cast;
+	if (s.in)
+		std::fclose(s.in);
+	s.in = nullptr;
+	cast_emit("\"event\":\"summary\",\"latch\":%u,\"desyncs\":%u,\"loads\":%u", s.latch, s.desyncs, s.loads);
+}
+
+void cast_start(running_machine &machine)
+{
+	g_cast.reset();
+	std::string const out = machine.options().value(OPTION_SHMUPX_CAST_OUT);
+	std::string const in = machine.options().value(OPTION_SHMUPX_CAST_IN);
+	if (out.empty() && in.empty())
+		return;
+	g_cast = std::make_unique<cast_session>();
+	if (!in.empty())
+		cast_in_start(machine, in);
+	else
+		cast_out_start(machine, out);
+	// quem joga: sem transmissão, o jogo segue normal
+	if (g_cast->failed && g_cast->mode == cast_mode::OUT)
+		g_cast.reset();
+}
+
 } // anonymous namespace
 
 
@@ -1951,7 +2751,11 @@ void start(running_machine &machine)
 	std::string const netplay = options.shmupx_netplay();
 	int const synctest = options.shmupx_synctest();
 	if (netplay.empty() && synctest <= 0)
+	{
+		// transmissão da partida (só fora da dupla e do SyncTest)
+		cast_start(machine);
 		return;
+	}
 
 	screen_device *screen = screen_device_enumerator(machine.root_device()).first();
 	if (!screen)
@@ -2021,23 +2825,7 @@ void start(running_machine &machine)
 	g.version = crc_of_string(std::string("shmupx-netplay/") + std::to_string(PROTOCOL) + "/" + __DATE__ + " " + __TIME__);
 
 	// ROMs: os dois têm que ter exatamente os mesmos dados
-	{
-		std::vector<std::pair<std::string, memory_region *>> regions;
-		for (auto &region : machine.memory().regions())
-			regions.emplace_back(region.first, region.second.get());
-		std::sort(regions.begin(), regions.end(), [] (auto const &a, auto const &b) { return a.first < b.first; });
-		uLong crc = crc32(0L, Z_NULL, 0);
-		for (auto const &[name, region] : regions)
-		{
-			crc = crc32(crc, reinterpret_cast<const Bytef *>(name.data()), uInt(name.size()));
-			if (region->base() && region->bytes())
-			{
-				uint32_t const region_crc = crc_of(region->base(), region->bytes());
-				crc = crc32(crc, reinterpret_cast<const Bytef *>(&region_crc), sizeof(region_crc));
-			}
-		}
-		g.romhash = uint32_t(crc);
-	}
+	g.romhash = rom_hash(machine);
 
 	{
 		std::string const simulate = options.value(OPTION_SHMUPX_NETPLAY_SIMULATE);
@@ -2074,6 +2862,15 @@ void start(running_machine &machine)
 
 void stop(running_machine &machine)
 {
+	if (g_cast)
+	{
+		if (g_cast->mode == cast_mode::OUT)
+			cast_out_stop();
+		else
+			cast_in_stop();
+		g_cast.reset();
+	}
+
 	if (g.mode == run_mode::NET)
 	{
 		if (g.heard_peer && g.phase != phase_t::ENDED)
@@ -2144,7 +2941,23 @@ int64_t take_forgiven_ticks()
 bool field_state(const ioport_field &field, bool &state)
 {
 	if (g.mode == run_mode::NONE)
-		return false;
+	{
+		if (!g_cast)
+			return false;
+		// quem assiste: nada do controle local entra (as portas vêm de quem joga)
+		if (g_cast->mode == cast_mode::IN)
+		{
+			state = false;
+			return true;
+		}
+		// teste da transmissão: entradas geradas no lugar do controle de quem joga
+		if (!g_cast->autoinput)
+			return false;
+		auto const found = g.fieldmap.find(&field);
+		state = found != g.fieldmap.end() && found->second != 0xffff && (found->second >> 8) == 0
+				&& ((auto_input(int(g_cast->latch), 0) >> (found->second & 0xff)) & 1);
+		return true;
+	}
 	auto const found = g.fieldmap.find(&field);
 	if (found == g.fieldmap.end() || found->second == 0xffff)
 	{
@@ -2155,6 +2968,70 @@ bool field_state(const ioport_field &field, bool &state)
 	int const bit = found->second & 0xff;
 	state = (g.current[slot] >> bit) & 1;
 	return true;
+}
+
+
+void after_timeslice(running_machine &machine)
+{
+	if (!g_cast || !g_cast->latched)
+		return;
+	g_cast->latched = false;
+	if (g_cast->mode == cast_mode::OUT)
+		cast_out_boundary(machine);
+	else
+		cast_in_boundary(machine);
+}
+
+
+void port_latched(ioport_port &port)
+{
+	if (!g_cast || g_cast->failed)
+		return;
+	cast_session &s = *g_cast;
+	auto const found = s.port_index.find(&port);
+	if (found == s.port_index.end())
+		return;
+	size_t const i = found->second;
+	ioport_port_live &live = port.live();
+	if (s.mode == cast_mode::OUT)
+	{
+		if (live.defvalue != s.def[i] || live.digital != s.dig[i])
+		{
+			s.def[i] = live.defvalue;
+			s.dig[i] = live.digital;
+			s.changes.push_back({ uint8_t(i), live.defvalue, live.digital });
+		}
+	}
+	else if (s.synced)
+	{
+		live.defvalue = s.def[i];
+		live.digital = s.dig[i];
+	}
+}
+
+
+void ports_latched()
+{
+	if (!g_cast)
+		return;
+	cast_session &s = *g_cast;
+	s.latch++;
+	s.latched = true;
+	if (s.mode != cast_mode::OUT || s.failed)
+		return;
+	std::vector<uint8_t> record;
+	record.reserve(6 + s.changes.size() * 9);
+	record.push_back(REC_INPUT);
+	put32(record, s.latch);
+	record.push_back(uint8_t(s.changes.size()));
+	for (cast_change const &change : s.changes)
+	{
+		record.push_back(change.port);
+		put32(record, change.def);
+		put32(record, change.dig);
+	}
+	s.changes.clear();
+	cast_append(record);
 }
 
 } // namespace shmupx_netplay

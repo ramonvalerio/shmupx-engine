@@ -30,6 +30,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <share.h>
 typedef SOCKET socket_t;
 static const socket_t BAD_SOCKET = INVALID_SOCKET;
 #else
@@ -348,6 +349,20 @@ void idle_ms(int ms)
 {
 	if (ms > 0)
 		std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+std::FILE *open_file(const std::string &path, bool write)
+{
+#ifdef _WIN32
+	int const n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+	if (n <= 0)
+		return nullptr;
+	std::wstring wide(size_t(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide.data(), n);
+	return _wfsopen(wide.c_str(), write ? L"wb" : L"rb", _SH_DENYNO);
+#else
+	return std::fopen(path.c_str(), write ? "wb" : "rb");
+#endif
 }
 
 } // namespace shmupx_netplay::net

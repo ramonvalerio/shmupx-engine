@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,10 @@ void sleep_us(int64_t us);
 void wait_packet(int64_t us);
 // espera sem precisão, sem ocupar a CPU
 void idle_ms(int ms);
+
+// abre um arquivo pelo caminho em UTF-8 (escrita cria ou zera); no Windows o arquivo fica
+// compartilhado, porque o Client lê e escreve o mesmo arquivo enquanto o motor o usa
+std::FILE *open_file(const std::string &path, bool write);
 
 } // namespace shmupx_netplay::net
 

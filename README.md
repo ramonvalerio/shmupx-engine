@@ -22,7 +22,7 @@ O motor não traz nenhum ROM: o jogador usa os dele.
 | `upstream.env` | Tag do GroovyMAME usada como base |
 | `src/shmupx.flt` | Drivers compilados |
 | `patches/` | Mudanças do ShmupX sobre o GroovyMAME, aplicadas em ordem |
-| `src/emu/` | Código da dupla online (rollback), copiado para a fonte antes dos patches |
+| `src/emu/` | Código da dupla online (rollback) e da transmissão da partida (modo telespectador), copiado para a fonte antes dos patches |
 | `plugins/shmupx/` | Plugin de telemetria e os mapas de memória por jogo |
 | `states/` | Estados iniciais da partida ranked (`<jogo>/shmupx_ranked.sta`) |
 | `bgfx/` | Filtro de scanlines |

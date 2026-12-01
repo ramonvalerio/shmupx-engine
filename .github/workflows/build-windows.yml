@@ -106,6 +106,8 @@ jobs:
           grep -E '^shmupx_ranked' <<< "$config"
           grep -E '^shmupx_netplay ' <<< "$config"
           grep -E '^shmupx_synctest ' <<< "$config"
+          grep -E '^shmupx_cast_out ' <<< "$config"
+          grep -E '^shmupx_cast_in ' <<< "$config"
 
       - name: Pacote
         run: |
