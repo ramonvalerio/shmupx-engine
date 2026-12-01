@@ -37,6 +37,8 @@ void run_iteration(running_machine &machine);
 
 // o quadro em execução está sendo refeito pelo rollback: sem vídeo, som, espera nem plugins
 bool resimulating();
+// o quadro refeito desenha a tela (false nas placas em que desenhar não muda o estado do jogo)
+bool draw_on_resim();
 // fim do quadro (video_manager::frame_update)
 void frame_done();
 // tempo esperado de propósito pela sincronia (ticks do OSD) que o throttle não deve compensar

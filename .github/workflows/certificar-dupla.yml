@@ -15,9 +15,13 @@ on:
       segundos_synctest:
         description: "Segundos emulados do SyncTest"
         default: "600"
+      motor_run:
+        description: "Run do build-windows com o motor a testar (vazio = release windows-latest)"
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   jogos:
@@ -44,12 +48,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Motor (release windows-latest)
+      - name: Motor (release windows-latest ou artefato de um build)
         env:
           GH_TOKEN: ${{ github.token }}
+          MOTOR_RUN: ${{ inputs.motor_run }}
         run: |
-          gh release download windows-latest -R $env:GITHUB_REPOSITORY -p shmupx-engine-windows.zip -D baixado
-          Expand-Archive baixado/shmupx-engine-windows.zip motor
+          if ($env:MOTOR_RUN) {
+            gh run download $env:MOTOR_RUN -R $env:GITHUB_REPOSITORY -n shmupx-engine-windows -D motor
+          } else {
+            gh release download windows-latest -R $env:GITHUB_REPOSITORY -p shmupx-engine-windows.zip -D baixado
+            Expand-Archive baixado/shmupx-engine-windows.zip motor
+          }
           $exe = Get-ChildItem motor -Recurse -Filter shmupx-engine.exe | Select-Object -First 1
           "MOTOR=$($exe.DirectoryName)" >> $env:GITHUB_ENV
           (Get-CimInstance Win32_Processor | Select-Object -First 1).Name

@@ -1,0 +1,41 @@
+diff --git a/src/devices/sound/esqpump.cpp b/src/devices/sound/esqpump.cpp
+index d17dd8a..9c3824f 100644
+--- a/src/devices/sound/esqpump.cpp
++++ b/src/devices/sound/esqpump.cpp
+@@ -14,6 +14,8 @@
+ #include "emu.h"
+ #include "esqpump.h"
+ 
++#include "shmupx_netplay.h"
++
+ DEFINE_DEVICE_TYPE(ESQ_5505_5510_PUMP, esq_5505_5510_pump_device, "esq_5505_5510_pump", "Ensoniq 5505/5506 to 5510 interface")
+ 
+ esq_5505_5510_pump_device::esq_5505_5510_pump_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
+@@ -85,7 +87,9 @@ void esq_5505_5510_pump_device::sound_stream_update(sound_stream &stream)
+ 	m_esp->ser_w(6, m_esp->ser_r(0) + m_esp->ser_r(2) + m_esp->ser_r(4));
+ 	m_esp->ser_w(7, m_esp->ser_r(1) + m_esp->ser_r(3) + m_esp->ser_r(5));
+ #else
+-	if (!m_esp_halted) {
++	// ShmupX: o ESP (efeitos do som) fica fora do rollback da dupla online e não roda nos quadros
++	// refeitos, que nem vão para a placa de som (shmupx_netplay.cpp, s_audio_only_tags)
++	if (!m_esp_halted && !shmupx_netplay::resimulating()) {
+ 		osd_ticks_t a = osd_ticks();
+ 		m_esp->run_once();
+ 		osd_ticks_t b = osd_ticks();
+diff --git a/src/emu/video.cpp b/src/emu/video.cpp
+index 502c20e..cc36851 100644
+--- a/src/emu/video.cpp
++++ b/src/emu/video.cpp
+@@ -222,8 +222,10 @@ void video_manager::frame_update(bool from_debugger)
+ 	// de esperar, interface ou plugins (o jogador já viu esse quadro).
+ 	if (shmupx_netplay::resimulating() && !from_debugger)
+ 	{
+-		for (screen_device &screen : screen_device_enumerator(machine().root_device()))
+-			screen.update_partial(screen.visible_area().max_y);
++		// placas em que desenhar não muda o estado (shmupx_netplay::draw_on_resim) pulam o desenho
++		if (shmupx_netplay::draw_on_resim())
++			for (screen_device &screen : screen_device_enumerator(machine().root_device()))
++				screen.update_partial(screen.visible_area().max_y);
+ 		machine().sound().update(0, machine().sync().audio_throttle_target());
+ 		shmupx_netplay::frame_done();
+ 		return;
