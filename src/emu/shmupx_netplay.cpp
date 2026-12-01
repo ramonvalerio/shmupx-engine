@@ -2048,13 +2048,17 @@ void start(running_machine &machine)
 
 	std::string error;
 	int const port = options.int_value(OPTION_SHMUPX_NETPLAY_PORT);
-	if (!net::open(uint16_t(std::clamp(port, 0, 65535)), error))
+	g.candidates = net::parse_list(options.value(OPTION_SHMUPX_NETPLAY_PEER));
+	// parceiro só no mesmo PC (testes, certificação): a porta fica no 127.0.0.1 e o Windows não pede
+	// permissão no firewall. Com qualquer endereço de fora, a porta escuta em todas as redes.
+	bool const loopback = !g.candidates.empty() && std::all_of(g.candidates.begin(), g.candidates.end(),
+			[] (const net::endpoint &ep) { return (ep.ip >> 24) == 127; });
+	if (!net::open(uint16_t(std::clamp(port, 0, 65535)), error, loopback))
 	{
 		emit("\"event\":\"ended\",\"reason\":\"socket\",\"detail\":\"%s\"", error.c_str());
 		machine.schedule_exit();
 		return;
 	}
-	g.candidates = net::parse_list(options.value(OPTION_SHMUPX_NETPLAY_PEER));
 	if (g.candidates.empty() && g.slot == 1)
 	{
 		emit("\"event\":\"ended\",\"reason\":\"no_peer\"");

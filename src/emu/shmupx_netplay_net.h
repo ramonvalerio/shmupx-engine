@@ -33,8 +33,9 @@ struct endpoint
 	bool operator!=(const endpoint &rhs) const { return !(*this == rhs); }
 };
 
-// abre o socket UDP na porta (0 = qualquer uma); devolve a mensagem de erro se falhar
-bool open(uint16_t port, std::string &error);
+// abre o socket UDP na porta (0 = qualquer uma); devolve a mensagem de erro se falhar. `loopback`: só no
+// 127.0.0.1 (parceiro no mesmo PC, como nos testes), sem o alerta do firewall do Windows
+bool open(uint16_t port, std::string &error, bool loopback = false);
 void close();
 uint16_t local_port();
 

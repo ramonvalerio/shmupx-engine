@@ -1,0 +1,33 @@
+diff --git a/src/osd/windows/window.cpp b/src/osd/windows/window.cpp
+index 1dc4877..2f48f12 100644
+--- a/src/osd/windows/window.cpp
++++ b/src/osd/windows/window.cpp
+@@ -62,6 +62,19 @@ static bool shmupx_borderless(running_machine &machine)
+ 	return downcast<windows_options &>(machine.options()).shmupx_borderless();
+ }
+ 
++// ShmupX: janela que não mostra o jogo na tela (-video none, como a captura dos controles e os
++// testes; invisível, minimizada ou ainda sem tamanho). Nela o cursor nunca some nem fica preso: a
++// área de recorte seria a janela vazia (100x100 perto do canto da tela) e o cursor ficava preso no
++// canto superior esquerdo até alguns cliques tirarem o foco do motor.
++static bool shmupx_sem_imagem(running_machine &machine, HWND hwnd)
++{
++	if (!std::strcmp(downcast<windows_options &>(machine.options()).video(), "none"))
++		return true;
++	RECT client;
++	return !hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetClientRect(hwnd, &client)
++			|| client.right <= client.left || client.bottom <= client.top;
++}
++
+ static DWORD shmupx_fullscreen_style_ex(running_machine &machine)
+ {
+ 	return shmupx_borderless(machine) ? 0 : FULLSCREEN_STYLE_EX;
+@@ -821,7 +834,7 @@ void winwindow_update_cursor_state(running_machine &machine)
+ 	// ser que o jogo use o mouse como controle).
+ 	bool const shmupx_mouse_livre = window.fullscreen() && shmupx_borderless(machine) && !WINOSD(machine)->should_hide_mouse();
+ 
+-	if (winwindow_has_focus() && (
++	if (winwindow_has_focus() && !shmupx_sem_imagem(machine, window.platform_window()) && (
+ 		(window.fullscreen() && !GetMenu(window.platform_window()))
+ 		|| (!machine.paused() && WINOSD(machine)->should_hide_mouse())))
+ 	{
