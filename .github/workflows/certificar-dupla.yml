@@ -15,8 +15,6 @@ on:
       segundos_synctest:
         description: "Segundos emulados do SyncTest"
         default: "600"
-  push:
-    branches: ['certificacao/**']
 
 permissions:
   contents: read
