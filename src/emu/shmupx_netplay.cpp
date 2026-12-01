@@ -2228,15 +2228,19 @@ void emit_profile(running_machine &machine)
 		return;
 	double const per_ms = 1000.0 / double(osd_ticks_per_second());
 	double const frames = std::max(1.0, machine.time().as_double() * 60.0);
+	// CPUs, som de cada dispositivo (o que roda dentro de uma CPU conta nela também) e desenho das telas
 	std::string list;
 	int64_t total = 0;
-	for (device_execute_interface &exec : execute_interface_enumerator(machine.root_device()))
+	for (device_t &device : device_enumerator(machine.root_device()))
 	{
-		auto const found = g_profile.find(&exec.device());
+		auto const found = g_profile.find(&device);
 		if (found == g_profile.end())
 			continue;
-		total += found->second;
-		list += string_format("%s{\"cpu\":\"%s\",\"ms_per_60hz_frame\":%.3f}", list.empty() ? "" : ",", exec.device().tag(), double(found->second) * per_ms / frames);
+		bool const cpu = dynamic_cast<device_execute_interface *>(&device) != nullptr;
+		if (cpu)
+			total += found->second;
+		list += string_format("%s{\"%s\":\"%s\",\"ms_per_60hz_frame\":%.3f}", list.empty() ? "" : ",",
+				cpu ? "cpu" : "device", device.tag(), double(found->second) * per_ms / frames);
 	}
 	double const wall = double(osd_ticks() - g_profile_start) * per_ms;
 	std::fprintf(stdout, "SHMUPX_PROFILE {\"game\":\"%s\",\"emulated_s\":%.2f,\"wall_ms_per_60hz_frame\":%.3f,\"cpus_ms_per_60hz_frame\":%.3f,\"cpus\":[%s]}\n",
@@ -2316,6 +2320,12 @@ bool profiling()
 void profile_add(const void *device, int64_t ticks)
 {
 	g_profile[device] += ticks;
+}
+
+
+int64_t profile_ticks()
+{
+	return osd_ticks();
 }
 
 
