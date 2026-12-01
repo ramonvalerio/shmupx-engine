@@ -1,0 +1,82 @@
+diff --git a/src/devices/sound/esqpump.cpp b/src/devices/sound/esqpump.cpp
+index d17dd8a..7c465e9 100644
+--- a/src/devices/sound/esqpump.cpp
++++ b/src/devices/sound/esqpump.cpp
+@@ -14,6 +14,8 @@
+ #include "emu.h"
+ #include "esqpump.h"
+ 
++#include "shmupx_netplay.h"
++
+ DEFINE_DEVICE_TYPE(ESQ_5505_5510_PUMP, esq_5505_5510_pump_device, "esq_5505_5510_pump", "Ensoniq 5505/5506 to 5510 interface")
+ 
+ esq_5505_5510_pump_device::esq_5505_5510_pump_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
+@@ -90,6 +92,7 @@ void esq_5505_5510_pump_device::sound_stream_update(sound_stream &stream)
+ 		m_esp->run_once();
+ 		osd_ticks_t b = osd_ticks();
+ 		ticks_spent_processing += (b - a);
++		shmupx_netplay::count_dsp_ticks(b - a); // ShmupX: custo do ESP no resumo da dupla online
+ 		samples_processed++;
+ 	}
+ #endif
+diff --git a/src/mame/igs/igs023_video.cpp b/src/mame/igs/igs023_video.cpp
+index a88e7d2..e39ab7c 100644
+--- a/src/mame/igs/igs023_video.cpp
++++ b/src/mame/igs/igs023_video.cpp
+@@ -18,6 +18,8 @@ TODO:
+ #include "emu.h"
+ #include "igs023_video.h"
+ 
++#include "shmupx_netplay.h"
++
+ #include "screen.h"
+ 
+ 
+@@ -769,6 +771,19 @@ void igs023_video_device::device_reset()
+ 
+ u32 igs023_video_device::screen_update(screen_device &screen, bitmap_ind16 &bitmap, const rectangle &cliprect)
+ {
++	// ShmupX: no quadro refeito pelo rollback da dupla online, que ninguém vê, só a rolagem do plano de
++	// fundo (fica no save state do tilemap); sem pintar a tela, ~20% do quadro na PGM
++	if (shmupx_netplay::resimulating())
++	{
++		if (BIT(~m_ctrl, 12))
++		{
++			m_bg_tilemap->set_scrolly(0, m_bg_yscroll);
++			for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
++				m_bg_tilemap->set_scrollx((y + m_bg_yscroll) & 0x1ff, m_bg_xscroll + m_rowscrollram[y]);
++		}
++		return 0;
++	}
++
+ 	bitmap.fill(0x3ff, cliprect); // ddp2 igs logo needs 0x3ff
+ 
+ 	screen.priority().fill(0, cliprect);
+diff --git a/src/mame/taito/taito_f3_v.cpp b/src/mame/taito/taito_f3_v.cpp
+index 10db463..a4a1c31 100644
+--- a/src/mame/taito/taito_f3_v.cpp
++++ b/src/mame/taito/taito_f3_v.cpp
+@@ -300,6 +300,8 @@ Playfield tile info:
+ #include "emu.h"
+ #include "taito_f3.h"
+ 
++#include "shmupx_netplay.h"
++
+ #include <algorithm>
+ #include <variant>
+ 
+@@ -1453,6 +1455,14 @@ u32 taito_f3_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, c
+ {
+ 	machine().tilemap().set_flip_all(m_flipscreen ? (TILEMAP_FLIPY | TILEMAP_FLIPX) : 0);
+ 
++	// ShmupX: no quadro refeito pelo rollback da dupla online, que ninguém vê, só o que o desenho guarda
++	// no estado (get_sprite_info: tela invertida, banco e rastro dos sprites, patches/0015), sem pintar
++	if (shmupx_netplay::resimulating())
++	{
++		get_sprite_info();
++		return 0;
++	}
++
+ 	bitmap.fill(0, cliprect);
+ 
+ 	// TODO: presumably "sprite lag" is timing of sprite ram/framebuffer access.

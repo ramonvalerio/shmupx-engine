@@ -1,0 +1,67 @@
+diff --git a/src/emu/schedule.cpp b/src/emu/schedule.cpp
+index a475fd9..f91403d 100644
+--- a/src/emu/schedule.cpp
++++ b/src/emu/schedule.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "emu.h"
+ #include "debugger.h"
++#include "shmupx_netplay.h"
+ 
+ //**************************************************************************
+ //  DEBUGGING
+@@ -454,7 +455,17 @@ void device_scheduler::timeslice()
+ 						m_executing_device = exec;
+ 						*exec->m_icountptr = exec->m_cycles_running;
+ 						if (!call_debugger)
+-							exec->run();
++						{
++							// ShmupX: diagnóstico SHMUPX_PROFILE, tempo de cada CPU emulada
++							if (shmupx_netplay::profiling())
++							{
++								osd_ticks_t const started = osd_ticks();
++								exec->run();
++								shmupx_netplay::profile_add(&exec->device(), osd_ticks() - started);
++							}
++							else
++								exec->run();
++						}
+ 						else
+ 						{
+ 							exec->debugger_start_cpu_hook(target);
+diff --git a/src/emu/screen.cpp b/src/emu/screen.cpp
+index af833da..021c44b 100644
+--- a/src/emu/screen.cpp
++++ b/src/emu/screen.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "emu.h"
+ #include "screen.h"
++#include "shmupx_netplay.h"
+ 
+ #include "emuopts.h"
+ #include "fileio.h"
+@@ -1146,6 +1147,7 @@ void screen_device::set_visible_area(int min_x, int max_x, int min_y, int max_y)
+ 
+ bool screen_device::update_partial(int scanline)
+ {
++	shmupx_netplay::profile_scope const profile(this); // ShmupX: diagnóstico SHMUPX_PROFILE
+ 	LOG_PARTIAL_UPDATES(("Partial: update_partial(%s, %d): ", tag(), scanline));
+ 
+ 	// these two checks only apply if we're allowed to skip frames
+diff --git a/src/emu/sound.cpp b/src/emu/sound.cpp
+index 35a19c2..50ba7b2 100644
+--- a/src/emu/sound.cpp
++++ b/src/emu/sound.cpp
+@@ -696,7 +696,10 @@ void sound_stream::do_update()
+ 	m_output_buffer.prepare_space(m_samples_to_update);
+ 
+ 	// Call the callback
+-	m_callback(*this);
++	{
++		shmupx_netplay::profile_scope const profile(&m_device); // ShmupX: diagnóstico SHMUPX_PROFILE
++		m_callback(*this);
++	}
+ 
+ 	// Update the indexes
+ 	m_output_buffer.commit(m_samples_to_update);

@@ -1,0 +1,16 @@
+diff --git a/src/devices/cpu/es5510/es5510.cpp b/src/devices/cpu/es5510/es5510.cpp
+index 8c8904d..dba2468 100644
+--- a/src/devices/cpu/es5510/es5510.cpp
++++ b/src/devices/cpu/es5510/es5510.cpp
+@@ -1100,8 +1100,10 @@ void es5510_device::run_once()
+ 	set_HALT(true);
+ 
+ 	// run ESP to the end of its program, a few instructions at a time
++	// ShmupX: o resto do programa numa chamada só (antes, uma chamada por instrução: 160 por amostra).
++	// Parado no fim do programa, o laço só gasta o que sobra de icount sem mudar nada.
+ 	while (state != STATE_HALTED) {
+-		icount = 1;
++		icount = std::max(1, 0xa0 - int(pc));
+ 		execute_run();
+ 	}
+ }

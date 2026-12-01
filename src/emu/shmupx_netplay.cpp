@@ -49,6 +49,7 @@
 
 #include <algorithm>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -427,6 +428,14 @@ struct session
 
 session g;
 bool g_resimulating = false;
+
+// tempo dos DSPs de som (ESP da Taito F3), em ticks do OSD: diagnóstico do custo de cada quadro
+int64_t g_dsp_ticks = 0;
+
+// SHMUPX_PROFILE: tempo de cada CPU emulada (o resto é vídeo, som e o laço), para achar o que pesa
+bool const g_profiling = std::getenv("SHMUPX_PROFILE") != nullptr;
+std::unordered_map<const void *, int64_t> g_profile;
+osd_ticks_t g_profile_start = 0;
 bool g_frame_done = false;
 int64_t g_forgiven_ticks = 0;
 
@@ -437,7 +446,7 @@ int64_t g_forgiven_ticks = 0;
 
 void emit(const char *format, ...)
 {
-	char body[1024];
+	char body[4096];
 	va_list args;
 	va_start(args, format);
 	std::vsnprintf(body, sizeof(body), format, args);
@@ -470,8 +479,13 @@ uint32_t crc_of(const void *data, size_t size)
 const char *const s_ignored_items[] = { "m_last_partial_scan", "lua_engine::" };
 std::vector<std::pair<size_t, size_t>> g_ignored_ranges;
 
+bool skipped_by_direct_copy(const char *name);
+
 bool ignored_item(const char *name)
 {
+	// a cópia direta pula os buffers de som (fora da janela usada)
+	if (skipped_by_direct_copy(name))
+		return true;
 	for (const char *ignored : s_ignored_items)
 		if (std::strstr(name, ignored))
 			return true;
@@ -703,58 +717,187 @@ struct item_region
 {
 	uint8_t *data;
 	size_t size;
+	size_t offset;      // posição no estado (o cabeçalho conta)
 };
 std::vector<item_region> g_regions;
 uint8_t g_state_header[32];
 bool g_direct_copy = false;
 
+// Buffers de saída dos streams de som (output_buffer_flat::m_buffer): a emulação só lê a janela
+// [m_sync_position - m_history, m_write_position); o resto é sobra que o stream limpa antes de
+// escrever. O ICS2115 da PGM chega a ~1 MHz e o buffer guarda ~1 s: 8 MB por quadro copiados à toa.
+// Guardar e carregar só a janela deixa a emulação igual; o CRC ignora o buffer inteiro.
+struct sound_window
+{
+	uint8_t *data;
+	size_t size;        // bytes do item
+	size_t offset;      // posição no estado
+	u32 valsize;
+	const u32 *write = nullptr;
+	const u32 *sync = nullptr;
+	const u32 *history = nullptr;
+};
+std::vector<sound_window> g_sound_windows;
+
+bool sound_buffer_item(const char *name)
+{
+	const char *const last = std::strrchr(name, '/');
+	return std::strstr(name, ".output_buffer/") && last && !std::strncmp(last + 1, "m_buffer[", 9);
+}
+
+// grupo do item (módulo/tag) e o nome dele, sem o índice
+std::pair<std::string, std::string> split_item(const char *name)
+{
+	std::string const full(name);
+	size_t const last = full.rfind('/');
+	size_t const index = (last == std::string::npos || last == 0) ? std::string::npos : full.rfind('/', last - 1);
+	if (index == std::string::npos)
+		return { full, std::string() };
+	return { full.substr(0, index), full.substr(last + 1) };
+}
+
+void copy_window(const sound_window &w, uint8_t *to, const uint8_t *from)
+{
+	size_t const samples = w.size / w.valsize;
+	size_t const sync = *w.sync, history = *w.history, write = *w.write;
+	size_t const start = sync >= history ? sync - history : 0;
+	size_t const end = std::min(write, samples);
+	if (start < end)
+		std::memcpy(to + start * w.valsize, from + start * w.valsize, (end - start) * w.valsize);
+}
+
 void copy_out(uint8_t *p)
 {
 	std::memcpy(p, g_state_header, sizeof(g_state_header));
-	p += sizeof(g_state_header);
 	for (item_region const &region : g_regions)
-	{
-		std::memcpy(p, region.data, region.size);
-		p += region.size;
-	}
+		std::memcpy(p + region.offset, region.data, region.size);
+	for (sound_window const &w : g_sound_windows)
+		copy_window(w, p + w.offset, w.data);
 }
 
 void copy_in(const uint8_t *p)
 {
-	p += sizeof(g_state_header);
+	// primeiro os itens (entre eles as posições dos buffers de som), depois a janela de cada buffer
 	for (item_region const &region : g_regions)
+		std::memcpy(region.data, p + region.offset, region.size);
+	for (sound_window const &w : g_sound_windows)
+		copy_window(w, w.data, p + w.offset);
+}
+
+void add_region(uint8_t *data, size_t size, size_t offset)
+{
+	if (!g_regions.empty() && g_regions.back().data + g_regions.back().size == data
+			&& g_regions.back().offset + g_regions.back().size == offset)
+		g_regions.back().size += size;
+	else
+		g_regions.push_back({ data, size, offset });
+}
+
+// itens que mais pesam no estado (diagnóstico: o que custa guardar e carregar)
+void emit_heaviest_items(running_machine &machine, size_t windowed)
+{
+	std::vector<std::pair<size_t, std::string>> items;
+	for (int i = 0; i < machine.save().registration_count(); i++)
 	{
-		std::memcpy(region.data, p, region.size);
-		p += region.size;
+		void *base;
+		u32 valsize, valcount, blockcount, stride;
+		const char *name = machine.save().indexed_item(i, base, valsize, valcount, blockcount, stride);
+		if (name)
+			items.emplace_back(size_t(valsize) * valcount * blockcount, name);
 	}
+	std::sort(items.begin(), items.end(), [] (auto const &a, auto const &b) { return a.first > b.first; });
+	std::string list;
+	for (size_t i = 0; i < items.size() && i < 8; i++)
+	{
+		std::string name = items[i].second;
+		std::replace(name.begin(), name.end(), '"', '\'');
+		std::replace(name.begin(), name.end(), '\\', '/');
+		list += string_format("%s{\"item\":\"%s\",\"bytes\":%u}", list.empty() ? "" : ",", name, unsigned(items[i].first));
+	}
+	emit("\"event\":\"state_items\",\"direct_copy\":%s,\"sound_buffers\":%u,\"sound_buffer_bytes\":%u,\"heaviest\":[%s]",
+			g_direct_copy ? "true" : "false", unsigned(g_sound_windows.size()), unsigned(windowed), list.c_str());
 }
 
 void build_regions(running_machine &machine)
 {
 	g_regions.clear();
+	g_sound_windows.clear();
 	g_direct_copy = false;
+	std::map<std::string, std::vector<size_t>> buffers_of;      // grupo -> buffers de som dele
+	std::map<std::string, std::map<std::string, const u32 *>> positions_of;
+	std::vector<sound_window> windows;
+	size_t offset = 32;
+	size_t windowed = 0;
 	for (int i = 0; i < machine.save().registration_count(); i++)
 	{
 		void *base;
 		u32 valsize, valcount, blockcount, stride;
-		if (!machine.save().indexed_item(i, base, valsize, valcount, blockcount, stride))
+		const char *name = machine.save().indexed_item(i, base, valsize, valcount, blockcount, stride);
+		if (!name)
 			continue;
 		size_t const size = size_t(valsize) * valcount;
+		size_t const total = size * blockcount;
 		uint8_t *data = reinterpret_cast<uint8_t *>(base);
-		for (u32 b = 0; b < blockcount; b++, data += stride)
+		auto const [group, item] = split_item(name);
+		if (sound_buffer_item(name) && blockcount == 1)
 		{
-			if (!g_regions.empty() && g_regions.back().data + g_regions.back().size == data)
-				g_regions.back().size += size;
+			buffers_of[group].push_back(windows.size());
+			windows.push_back({ data, size, offset, valsize });
+			windowed += total;
+		}
+		else
+		{
+			if (std::strstr(name, ".output_buffer/") && valsize == 4 && valcount == 1
+					&& (item == "m_write_position" || item == "m_sync_position" || item == "m_history"))
+				positions_of[group][item] = reinterpret_cast<const u32 *>(base);
+			for (u32 b = 0; b < blockcount; b++, data += stride)
+				add_region(data, size, offset + b * size);
+		}
+		offset += total;
+	}
+	// buffer sem as três posições conhecidas: vai inteiro
+	for (auto const &[group, indexes] : buffers_of)
+	{
+		auto const found = positions_of.find(group);
+		bool const ok = found != positions_of.end() && found->second.size() == 3;
+		for (size_t index : indexes)
+		{
+			sound_window w = windows[index];
+			if (ok)
+			{
+				w.write = found->second.at("m_write_position");
+				w.sync = found->second.at("m_sync_position");
+				w.history = found->second.at("m_history");
+				g_sound_windows.push_back(w);
+			}
 			else
-				g_regions.push_back({ data, size });
+			{
+				add_region(w.data, w.size, w.offset);
+				windowed -= w.size;
+			}
 		}
 	}
-	std::vector<uint8_t> reference(g.state_size), direct(g.state_size);
-	if (machine.save().write_buffer(reference.data(), g.state_size) != STATERR_NONE)
-		return;
-	std::memcpy(g_state_header, reference.data(), sizeof(g_state_header));
-	copy_out(direct.data());
-	g_direct_copy = reference == direct;
+	std::sort(g_regions.begin(), g_regions.end(), [] (auto const &a, auto const &b) { return a.offset < b.offset; });
+
+	// a cópia direta tem que dar o mesmo que o save state do MAME no que ela copia inteiro
+	std::vector<uint8_t> reference(g.state_size);
+	if (machine.save().write_buffer(reference.data(), g.state_size) == STATERR_NONE)
+	{
+		std::memcpy(g_state_header, reference.data(), sizeof(g_state_header));
+		std::vector<uint8_t> direct(g.state_size, uint8_t(0xa5));
+		copy_out(direct.data());
+		g_direct_copy = true;
+		for (item_region const &region : g_regions)
+			if (std::memcmp(direct.data() + region.offset, reference.data() + region.offset, region.size))
+				g_direct_copy = false;
+	}
+	emit_heaviest_items(machine, windowed);
+}
+
+// itens que a cópia direta pula: os buffers de som (fora do CRC)
+bool skipped_by_direct_copy(const char *name)
+{
+	return sound_buffer_item(name);
 }
 
 size_t extra_size()
@@ -1941,6 +2084,8 @@ void synctest_iteration(running_machine &machine)
 
 void start(running_machine &machine)
 {
+	g_profile.clear();
+	g_profile_start = osd_ticks();
 	g = session();
 	g.machine = &machine;
 	g_resimulating = false;
@@ -1986,6 +2131,7 @@ void start(running_machine &machine)
 	g.blob_size = g.state_size + extra_size();
 	settle(machine, g.frame_attos);
 	build_regions(machine);
+	g_dsp_ticks = 0;
 	g.dump_dir = options.value(OPTION_SHMUPX_NETPLAY_DUMP);
 	CHECKSUM_INTERVAL = g.dump_dir.empty() ? 30 : 1;
 	g.next_checksum = CHECKSUM_INTERVAL;
@@ -2076,8 +2222,35 @@ void start(running_machine &machine)
 }
 
 
+void emit_profile(running_machine &machine)
+{
+	if (!g_profiling)
+		return;
+	double const per_ms = 1000.0 / double(osd_ticks_per_second());
+	double const frames = std::max(1.0, machine.time().as_double() * 60.0);
+	// CPUs, som de cada dispositivo (o que roda dentro de uma CPU conta nela também) e desenho das telas
+	std::string list;
+	int64_t total = 0;
+	for (device_t &device : device_enumerator(machine.root_device()))
+	{
+		auto const found = g_profile.find(&device);
+		if (found == g_profile.end())
+			continue;
+		bool const cpu = dynamic_cast<device_execute_interface *>(&device) != nullptr;
+		if (cpu)
+			total += found->second;
+		list += string_format("%s{\"%s\":\"%s\",\"ms_per_60hz_frame\":%.3f}", list.empty() ? "" : ",",
+				cpu ? "cpu" : "device", device.tag(), double(found->second) * per_ms / frames);
+	}
+	double const wall = double(osd_ticks() - g_profile_start) * per_ms;
+	std::fprintf(stdout, "SHMUPX_PROFILE {\"game\":\"%s\",\"emulated_s\":%.2f,\"wall_ms_per_60hz_frame\":%.3f,\"cpus_ms_per_60hz_frame\":%.3f,\"cpus\":[%s]}\n",
+			machine.system().name, machine.time().as_double(), wall / frames, double(total) * per_ms / frames, list.c_str());
+	std::fflush(stdout);
+}
+
 void stop(running_machine &machine)
 {
+	emit_profile(machine);
 	if (g.mode == run_mode::NET)
 	{
 		if (g.heard_peer && g.phase != phase_t::ENDED)
@@ -2093,10 +2266,11 @@ void stop(running_machine &machine)
 		for (int n : g.depth_hist)
 			depths += (depths.empty() ? "" : ",") + std::to_string(n);
 		emit("\"event\":\"summary\",\"frames\":%d,\"rollbacks\":%d,\"resimulated\":%d,\"max_rollback\":%d,\"stall_ms\":%d,\"desyncs\":%d,\"rtt\":%d,\"worst_rollback_ms\":%.2f,\"frame_ms\":%.3f,"
-				"\"slow_rollbacks\":%d,\"rollback_p50_ms\":%d,\"rollback_p95_ms\":%d,\"rollback_p99_ms\":%d,\"avg_save_ms\":%.3f,\"avg_load_ms\":%.3f,\"avg_resim_frame_ms\":%.3f,\"depths\":[%s]",
+				"\"slow_rollbacks\":%d,\"rollback_p50_ms\":%d,\"rollback_p95_ms\":%d,\"rollback_p99_ms\":%d,\"avg_save_ms\":%.3f,\"avg_load_ms\":%.3f,\"avg_resim_frame_ms\":%.3f,\"dsp_ms_per_frame\":%.3f,\"depths\":[%s]",
 				g.frame, g.rollbacks, g.resimulated, g.max_rollback, g.stalls, g.desyncs, int(g.rtt + 0.5f), g.worst_rollback_total, g.frame_ms,
 				g.slow_rollbacks, rollback_percentile(50), rollback_percentile(95), rollback_percentile(99),
 				g.save_n ? g.save_ms_sum / g.save_n : 0.0, g.load_n ? g.load_ms_sum / g.load_n : 0.0, g.resim_n ? g.resim_ms_sum / g.resim_n : 0.0,
+				(g.frame + g.resimulated) ? double(g_dsp_ticks) * 1000.0 / double(osd_ticks_per_second()) / double(g.frame + g.resimulated) : 0.0,
 				depths.c_str());
 		net::close();
 	}
@@ -2128,6 +2302,30 @@ void run_iteration(running_machine &machine)
 bool resimulating()
 {
 	return g_resimulating;
+}
+
+
+void count_dsp_ticks(int64_t ticks)
+{
+	g_dsp_ticks += ticks;
+}
+
+
+bool profiling()
+{
+	return g_profiling;
+}
+
+
+void profile_add(const void *device, int64_t ticks)
+{
+	g_profile[device] += ticks;
+}
+
+
+int64_t profile_ticks()
+{
+	return osd_ticks();
 }
 
 

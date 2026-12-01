@@ -37,6 +37,24 @@ void run_iteration(running_machine &machine);
 
 // o quadro em execução está sendo refeito pelo rollback: sem vídeo, som, espera nem plugins
 bool resimulating();
+// diagnóstico: tempo gasto pelos DSPs de som (ticks do OSD), no resumo da dupla
+void count_dsp_ticks(int64_t ticks);
+
+// diagnóstico (variável de ambiente SHMUPX_PROFILE): tempo de cada CPU emulada, impresso no fim
+bool profiling();
+void profile_add(const void *device, int64_t ticks);
+int64_t profile_ticks();
+
+// mede o tempo de um trecho (som de um dispositivo, desenho de uma tela) com SHMUPX_PROFILE
+class profile_scope
+{
+public:
+	profile_scope(const void *device) : m_device(profiling() ? device : nullptr), m_started(m_device ? profile_ticks() : 0) { }
+	~profile_scope() { if (m_device) profile_add(m_device, profile_ticks() - m_started); }
+private:
+	const void *m_device;
+	int64_t m_started;
+};
 // fim do quadro (video_manager::frame_update)
 void frame_done();
 // tempo esperado de propósito pela sincronia (ticks do OSD) que o throttle não deve compensar
