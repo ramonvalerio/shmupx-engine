@@ -130,6 +130,42 @@ desenhar e ficavam fora do save state).
 
 Os testes com o parceiro em 127.x escutam só no loopback (sem o alerta do firewall do Windows) e abrem com `-window`.
 
+### Rollback mais leve (2026-12-01)
+
+Mudanças que valem para todo jogo:
+
+- Guardar e carregar o estado copia só a janela que a emulação lê dos buffers de saída dos streams de som,
+  `[m_sync_position - m_history, m_write_position)`. O buffer inteiro fica fora do CRC. O ICS2115 da PGM roda a até
+  ~1 MHz e o buffer guarda ~1 s: eram 8,4 MB copiados a cada quadro. O evento `state_items` (no começo da partida e
+  do SyncTest) mostra o que mais pesa no estado.
+- No quadro refeito, o vídeo da PGM (`igs023_video`) só ajusta a rolagem do fundo, e a Taito F3 só roda o
+  `get_sprite_info`. Ninguém vê o quadro refeito, e nenhuma das duas pinta a tela (`patches/0018`).
+- O ESP da F3 (ES5510) roda o programa de cada amostra numa chamada só (`patches/0020`), ~10% mais leve.
+
+Duas tentativas o SyncTest reprovou e ficaram de fora:
+
+- Pular o desenho inteiro da PGM: a rolagem do fundo é gravada no tilemap ao desenhar.
+- Tirar o ESP da F3 do rollback: o processador de som lê o ESP, e o tempo do 68000 divergia.
+
+Diagnóstico: com a variável de ambiente `SHMUPX_PROFILE`, o motor imprime no fim uma linha `SHMUPX_PROFILE` com o
+tempo de cada CPU, do som de cada dispositivo e do desenho de cada tela (`patches/0019`). Exemplo:
+`SHMUPX_PROFILE=1 shmupx-engine dariusg -bench 60`. O resumo da dupla traz `dsp_ms_per_frame` (ESP).
+
+Certificação no Actions com o motor novo (run 46754222215). Os 13 jogos passaram no SyncTest e ficaram com 0 desync.
+
+| Jogo | Antes: acima de um quadro / p95 | Depois: acima de um quadro / p95 |
+|---|---|---|
+| `ket` | 19,9% / 19 ms | 0,5% / 13 ms |
+| `ddp3` | 8,1% / 18 ms | 0,2% / 13 ms |
+| `dariusg` | 78,5% / 27 ms | 13,1% / 20 ms |
+| `batsugun` (base) | 0,1% / 12 ms | 0,1% / 13 ms |
+| `bgaregga` (base) | 0,0% / 7 ms | 0,2% / 12 ms |
+
+As máquinas do Actions variam: há EPYC 7763, 9V74 e 9V45 e Xeon 8573C, e o 7763 é ~30% mais lento. Na mesma rodada,
+os PGM empatam com as bases já liberadas, que passam do limite de p95 de 10 ms nessas máquinas. Com isso, `ket` e
+`ddp3` passam. O `dariusg` ainda reprova: refazer um quadro custa ~3,5 ms (68000 de som ~1,3, ESP ~1,4, 68EC020
+~1,0, medidos num i7 com `SHMUPX_PROFILE`).
+
 ### O que era o desync do Batsugun e do Grind Stormer
 
 O estado inicial era guardado com eventos ainda pendentes nas filas das linhas de entrada (o RESET do
