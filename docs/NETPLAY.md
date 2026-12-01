@@ -80,7 +80,7 @@ O script `tools/netplay/certificar.ps1` roda os dois.
 
 ## Situação dos jogos (2026-11-27)
 
-Liberados para teste no Client (`NETPLAY_ROMS`): `sonicwi2`, `bgaregga`, `cawing`, `ddonpach`,
+Liberados primeiro (`NETPLAY_GAMES`, ver também a certificação no GitHub Actions abaixo): `sonicwi2`, `bgaregga`, `cawing`, `ddonpach`,
 `batsugun` e `grindstm`. Os seis passaram no SyncTest (600 s) e ficaram com 0 desync em 30 minutos
 entre dois motores (rede simulada 40,10,2), no motor nativo para Linux, com os seis pares rodando ao
 mesmo tempo num Ryzen 7 7840HS:
@@ -100,30 +100,33 @@ Fora da dupla:
 
 - `espgal2`, `mushisam`: falham no SyncTest. `truxton`, `zerowing`: sem save state.
 
-### Aguardando a medição de fluidez (2026-12-01)
+### Certificação no GitHub Actions (2026-12-01)
 
-Os jogos publicados validados pela memória que faltavam passaram no SyncTest de 600 s e ficaram com 0 desync entre
-dois motores (rede simulada 40,10,2): `androdun`, `ddp3`, `ket`, `raidendx`, `samuraia` e `zedblade` em 30 minutos, e
-`dariusg` em 10. O `dariusg` só passa com o `patches/0015` (antes falhava no quadro 139: a tela invertida e o banco
-de sprites da Taito F3 eram escritos ao desenhar e ficavam fora do save state).
+`.github/workflows/certificar-dupla.yml` roda o `certificar.ps1` numa máquina Windows do GitHub por jogo (motor da
+release `windows-latest`, ROMs do catálogo do Client), sem um jogo pesar no outro. Rodar com os jogos novos e alguns já
+certificados como base: `gh workflow run certificar-dupla.yml -f jogos="sonicwi2 batsugun <rom>"`. A máquina é um pouco
+mais lenta que o Ryzen 7 7840HS (refazer um quadro do `sonicwi2`: 1,17 ms contra 0,92 ms): o `batsugun` deu p95 de 12 ms
+(9 ms no Ryzen), acima do limite de 10 ms.
 
-A fluidez ainda não foi medida no Ryzen 7 7840HS, e só lá ela vale: num Intel i7-9750H nem o `sonicwi2` certificado
-fica abaixo de 1% de rollbacks lentos. Medição relativa no i7 (2 jogos por vez, 10 min):
+Resultado de 2026-12-01 (motor d2060e7, SyncTest de 600 s ok e 0 desync em 30 minutos em todos; pior dos dois lados):
 
-| Jogo | Rollbacks acima de um quadro | p95 (ms) | Guardar + carregar (ms) | Refazer um quadro (ms) |
-|---|---|---|---|---|
-| `sonicwi2` (certificado, base) | 2,9–3,3% | 16 | 0,6 | 2,2–2,4 |
-| `zedblade` | 3,2–7,9% | 16–19 | 0,7 | 2,4–2,8 |
-| `androdun` | 4,4–6,0% | 17–18 | 0,7 | 2,6–2,8 |
-| `raidendx` | 7,8–9,3% | 19–20 | 0,6 | 3,5 |
-| `samuraia` | 12,9–13,6% | 21 | 1,1 | 3,2 |
-| `ket` | 58–76% | 27 | 3,2 | 3,3–3,4 |
-| `ddp3` | 66–74% | 28 | 3,2 | 3,6 |
-| `dariusg` | 92% | 70 | 1,7 | 8,0 |
+| Jogo | Acima de um quadro | p95 (ms) | p99 (ms) | Guardar (ms) | Carregar (ms) | Refazer um quadro (ms) | Situação |
+|---|---|---|---|---|---|---|---|
+| `sonicwi2` | 0,0% | 6 | 8 | 0,09 | 0,14 | 1,17 | base |
+| `bgaregga` | 0,0% | 7 | 8 | 0,12 | 0,23 | 1,35 | base |
+| `batsugun` | 0,1% | 12 | 13 | 0,15 | 0,30 | 2,25 | base (certificado no Ryzen) |
+| `androdun` | 0,0% | 5 | 7 | 0,06 | 0,10 | 0,88 | liberado |
+| `zedblade` | 0,0% | 7 | 8 | 0,09 | 0,14 | 1,18 | liberado |
+| `raidendx` | 0,1% | 8 | 12 | 0,06 | 0,09 | 1,60 | liberado (quadro de 18 ms) |
+| `samuraia` | 0,1% | 12 | 14 | 0,09 | 0,48 | 2,23 | liberado: igual ao `batsugun` na mesma máquina |
+| `ddp3` | 8,1% | 18 | 21 | 0,85 | 0,96 | 2,78 | fora |
+| `ket` | 19,9% | 19 | 22 | 0,98 | 1,18 | 2,71 | fora |
+| `dariusg` | 78,5% | 27 | 33 | 0,55 | 0,62 | 4,86 | fora |
 
-Só entram em `NETPLAY_GAMES` depois da medição no Ryzen. Os PGM (`ket`, `ddp3`: estado de 8,9 MB) e sobretudo a
-Taito F3 (`dariusg`: refazer um quadro custa ~3x o de um Neo Geo, o desenho por linha é pesado) devem precisar de
-otimização no rollback antes de passar.
+Os PGM (`ket`, `ddp3`: estado de 8,9 MB) e a Taito F3 (`dariusg`: estado de 4,5 MB, refazer um quadro custa ~4x o
+de um Neo Geo) são deterministas, mas precisam de otimização no rollback antes de entrar. O `dariusg` só é determinista
+com o `patches/0015` (antes falhava no quadro 139: a tela invertida e o banco de sprites da Taito F3 eram escritos ao
+desenhar e ficavam fora do save state).
 
 Os testes com o parceiro em 127.x escutam só no loopback (sem o alerta do firewall do Windows) e abrem com `-window`.
 
