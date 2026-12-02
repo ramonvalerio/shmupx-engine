@@ -1,0 +1,345 @@
+diff --git a/src/devices/cpu/es5510/es5510.cpp b/src/devices/cpu/es5510/es5510.cpp
+index dba2468..a9db22f 100644
+--- a/src/devices/cpu/es5510/es5510.cpp
++++ b/src/devices/cpu/es5510/es5510.cpp
+@@ -1100,12 +1100,323 @@ void es5510_device::run_once()
+ 	set_HALT(true);
+ 
+ 	// run ESP to the end of its program, a few instructions at a time
+-	// ShmupX: o resto do programa numa chamada só (antes, uma chamada por instrução: 160 por amostra).
+-	// Parado no fim do programa, o laço só gasta o que sobra de icount sem mudar nada.
+-	while (state != STATE_HALTED) {
+-		icount = std::max(1, 0xa0 - int(pc));
+-		execute_run();
++	// ShmupX: o resto do programa de uma vez (run_program, o mesmo que o execute_run faria)
++	if (state != STATE_HALTED)
++		run_program();
++}
++
++// ShmupX: o programa do ESP até o END, para o run_once (HALT ligado). O mesmo que o execute_run faz
++// instrução por instrução, com o estado do laço em variáveis locais: o compilador não precisa reler e
++// regravar cada campo na memória a cada instrução (escrever num GPR podia ser escrever em qualquer
++// campo). A leitura da DRAM para o DIL fica para quando alguém usar o valor. O teste
++// tools/es5510/comparar.cpp confere que o estado final é igual ao do execute_run.
++void es5510_device::run_program()
++{
++	int32_t *const g = gpr.get();
++	int16_t *const d = dram.get();
++	const uint64_t *const ins = instr.get();
++
++	uint8_t pc_ = pc;
++	ram_t r_n = ram, r_p = ram_p, r_pp = ram_pp;
++	int16_t dil_ = dil;
++	bool dil_wait = false;   // leitura da DRAM adiada
++	int32_t dil_from = 0;
++	int64_t machl_ = machl;
++	bool ovf = mac_overflow;
++	int8_t ccr_ = ccr;
++	int8_t cmr_ = cmr;
++	int16_t dl[2] = { dol[0], dol[1] };
++	int dlc = dol_count;
++	int32_t dbase_ = dbase, dlength_ = dlength, minc = memincrement, mmask = memmask;
++	int8_t mshift = memshift;
++	int32_t abase_ = abase, bbase_ = bbase;
++	int mulshift_ = mulshift;
++	alu_t a = alu;
++	mulacc_t m = mulacc;
++
++	auto fill = [&] () {
++		if (dil_wait) {
++			dil_ = d[dil_from & DRAM_MASK];
++			dil_wait = false;
++		}
++	};
++
++	// read_reg com o estado local
++	auto rd = [&] (uint8_t reg) -> int32_t {
++		if (reg < 0xc0)
++			return g[reg];
++		switch (reg) {
++		case 234: return (ser0r) << 8;
++		case 235: return (ser0l) << 8;
++		case 236: return (ser1r) << 8;
++		case 237: return (ser1l) << 8;
++		case 238: return (ser2r) << 8;
++		case 239: return (ser2l) << 8;
++		case 240: return (ser3r) << 8;
++		case 241: return (ser3l) << 8;
++		case 242: return ovf ? (machl_ < 0 ? 0x00000000 : 0x00ffffff) : (machl_ >>  0) & 0x00ffffff;
++		case 243: return ovf ? (machl_ < 0 ? 0x00800000 : 0x007fffff) : (machl_ >> 24) & 0x00ffffff;
++		case 244: fill(); return (dil_) << 8;
++		case 245: return dlength_;
++		case 246: return abase_;
++		case 247: return bbase_;
++		case 248: return dbase_;
++		case 249: return sigreg;
++		case 250: return ccr_ << 16;
++		case 251: return cmr_ << 16;
++		case 252: return 0x00ffffff;
++		case 253: return 0x00800000;
++		case 254: return 0x007fffff;
++		case 255: return 0;
++		default: return 0;
++		}
++	};
++
++	// write_reg com o estado local
++	auto wr = [&] (uint8_t reg, int32_t value) {
++		value &= 0x00ffffff;
++		if (reg < 0xc0) {
++			g[reg] = value;
++			return;
++		}
++		switch (reg) {
++		case 234: ser0r = (((value) >> 8) & 0xffff); break;
++		case 235: ser0l = (((value) >> 8) & 0xffff); break;
++		case 236: ser1r = (((value) >> 8) & 0xffff); break;
++		case 237: ser1l = (((value) >> 8) & 0xffff); break;
++		case 238: ser2r = (((value) >> 8) & 0xffff); break;
++		case 239: ser2l = (((value) >> 8) & 0xffff); break;
++		case 240: ser3r = (((value) >> 8) & 0xffff); break;
++		case 241: ser3l = (((value) >> 8) & 0xffff); break;
++		case 242: {
++			int64_t masked = machl_ & (s64(0x00ffffffU) << 24);
++			int64_t shifted = (int64_t)(value & 0x00ffffff) << 0;
++			machl_ = util::sext(masked | shifted, 48);
++			break;
++		}
++		case 243: {
++			int64_t masked = machl_ & (s64(0x00ffffffU) << 0);
++			int64_t shifted = (int64_t)(value & 0x00ffffff) << 24;
++			machl_ = util::sext(masked | shifted, 48);
++			ovf = false;
++			break;
++		}
++		case 244: {
++			int8_t n = 0;
++			for (int32_t x = value; (x & 1) == 1; x >>= 1)
++				++n;
++			mshift = n;
++			memsiz = 0x00ffffff >> (24 - mshift);
++			mmask = 0x00ffffff & ~memsiz;
++			minc = 1 << mshift;
++			dbase_ &= mmask;
++			break;
++		}
++		case 245: dlength_ = value; break;
++		case 246: abase_ = value; break;
++		case 247: bbase_ = value; break;
++		case 248: dbase_ = value; break;
++		case 249:
++			sigreg = value;
++			mulshift_ = BIT(sigreg, 22) ? 1 : 2;
++			break;
++		case 250: ccr_ = (value >> 16) & FLAG_MASK; break;
++		case 251: cmr_ = (value >> 16) & (FLAG_MASK | FLAG_NOT); break;
++		default: break;
++		}
++	};
++
++	// write_to_dol
++	auto to_dol = [&] (int32_t value) {
++		uint16_t const dol16 = round_24_to_16(value);
++		if (dlc >= 2) {
++			dl[0] = dl[1];
++			dl[1] = dol16;
++		} else {
++			dl[dlc++] = dol16;
++		}
++	};
++
++	bool ended = false;
++	while (!ended) {
++		r_pp = r_p;
++		r_p = r_n;
++		uint64_t const in = ins[pc_];
++
++		// RAM cycle N-2 (leitura): DIL
++		if (r_pp.cycle != RAM_CYCLE_WRITE) {
++			if (r_pp.io) {
++				dil_wait = false;
++				dil_ = 0;
++			} else {
++				dil_wait = true;
++				dil_from = r_pp.address;
++			}
++		}
++
++		// início do RAM cycle N
++		ram_control_t const &rc = RAM_CONTROL[(in >> 3) & 0x07];
++		r_n.cycle = rc.cycle;
++		r_n.io = rc.access == RAM_CONTROL_IO;
++		int32_t const offset = g[pc_];
++		switch (rc.access) {
++		case RAM_CONTROL_DELAY: {
++			int32_t const x = dbase_ + offset;
++			int32_t const len = dlength_ + minc;
++			int32_t r;
++			if (x >= 0 && x < len)
++				r = x;
++			else if (len > 0 && x >= len && x - len < len)
++				r = x - len;
++			else
++				r = x % len;
++			r_n.address = (r & mmask) >> mshift;
++			break;
++		}
++		case RAM_CONTROL_TABLE_A:
++			r_n.address = ((abase_ + offset) & mmask) >> mshift;
++			break;
++		case RAM_CONTROL_TABLE_B:
++			r_n.address = ((bbase_ + offset) & mmask) >> mshift;
++			break;
++		case RAM_CONTROL_IO:
++			r_n.address = offset & 0x00fffff0;
++			break;
++		}
++#if defined(__GNUC__)
++		if (!r_n.io)
++			__builtin_prefetch(&d[r_n.address & DRAM_MASK]);
++#endif
++
++		const op_select_t &os = OPERAND_SELECT[(in >> 8) & 0x0f];
++		bool const skippable = (in & (0x01 << 7)) != 0;
++		bool skip = false;
++		if (skippable) {
++			bool sat = (ccr_ & cmr_ & FLAG_MASK) != 0;
++			if (isFlagSet(cmr_, FLAG_NOT))
++				sat = !sat;
++			skip = sat;
++		}
++
++		// resultado do multiplicador N-1
++		if (m.write_result) {
++			m.product = mul_32x32(util::sext(m.cValue, 24), util::sext(m.dValue, 24)) << mulshift_;
++			if (m.accumulate)
++				m.result = m.product + machl_;
++			else
++				m.result = m.product;
++			ovf = m.result < -(s64(1) << 47) || m.result >= (s64(1) << 47);
++			machl_ = m.result;
++			int32_t const tmp = ovf ? (machl_ < 0 ? 0x00800000 : 0x007fffff) : (m.result & 0x0000ffffff000000ULL) >> 24;
++			if (m.dst & SRC_DST_REG)
++				wr(m.cReg, tmp);
++			if (m.dst & SRC_DST_DELAY)
++				to_dol(tmp);
++		}
++
++		// início do multiplicador N
++		m.cReg = (uint8_t)((in >> 32) & 0xff);
++		m.dReg = (uint8_t)((in >> 40) & 0xff);
++		m.src = os.mac_src;
++		m.dst = os.mac_dst;
++		m.accumulate = ((in >> 6) & 0x01) != 0;
++		m.write_result = !skip;
++		if (m.src == SRC_DST_REG) {
++			m.cValue = rd(m.cReg);
++		} else {
++			fill();
++			uint32_t const dil24 = dil_ << 8;
++			m.cValue = dil24;
++		}
++		m.dValue = rd(m.dReg);
++
++		// resultado da ALU N-1
++		if (a.write_result) {
++			uint8_t flags = ccr_;
++			a.result = alu_operation(a.op, a.aValue, a.bValue, flags);
++			if (a.op != OP_CMP) {
++				if (a.dst & SRC_DST_REG)
++					wr(a.aReg, a.result);
++				if (a.dst & SRC_DST_DELAY)
++					to_dol(a.result);
++			}
++			if (a.update_ccr)
++				ccr_ = flags;
++		}
++
++		// início da ALU N
++		a.aReg = (in >> 16) & 0xff;
++		a.bReg = (in >> 24) & 0xff;
++		a.op = (in >> 12) & 0x0f;
++		a.src = os.alu_src;
++		a.dst = os.alu_dst;
++		a.write_result = !skip || (a.op == OP_CMP);
++		a.update_ccr = !skippable || (a.op == OP_CMP);
++
++		if (a.op == 0xf) {
++			// END com o HALT ligado (alu_operation_end): para aqui, sem voltar o PC a 0
++			state = STATE_HALTED;
++			host_control &= ~0x04;
++			dbase_ -= minc;
++			if (dbase_ < 0)
++				dbase_ = dlength_;
++			ended = true;
++		} else if (ALU_OPS[a.op].operands == 1) {
++			if (a.src == SRC_DST_REG) {
++				a.bValue = rd(a.bReg);
++			} else {
++				fill();
++				a.bValue = dil_ << 8;
++			}
++		} else {
++			if (a.src == SRC_DST_REG) {
++				a.aValue = rd(a.aReg);
++			} else {
++				fill();
++				a.aValue = dil_ << 8;
++			}
++			a.bValue = rd(a.bReg);
++		}
++
++		// RAM cycle N-1 (escrita)
++		if (r_p.cycle != RAM_CYCLE_READ) {
++			if (r_p.cycle == RAM_CYCLE_WRITE && !r_p.io) {
++				if (dil_wait && ((dil_from ^ r_p.address) & DRAM_MASK) == 0)
++					fill();
++				d[r_p.address & DRAM_MASK] = dl[0];
++			}
++			dl[0] = dl[1];
++			if (dlc > 0)
++				--dlc;
++		}
++
++		++pc_;
+ 	}
++	fill();
++
++	pc = pc_;
++	ram = r_n;
++	ram_p = r_p;
++	ram_pp = r_pp;
++	dil = dil_;
++	machl = machl_;
++	mac_overflow = ovf;
++	ccr = ccr_;
++	cmr = cmr_;
++	dol[0] = dl[0];
++	dol[1] = dl[1];
++	dol_count = dlc;
++	dbase = dbase_;
++	dlength = dlength_;
++	memincrement = minc;
++	memmask = mmask;
++	memshift = mshift;
++	abase = abase_;
++	bbase = bbase_;
++	mulshift = mulshift_;
++	alu = a;
++	mulacc = m;
++	icount = 0; // o laço do run_once terminava gastando o resto da fatia parado
+ }
+ 
+ int8_t countLowOnes(int32_t x) {
+diff --git a/src/devices/cpu/es5510/es5510.h b/src/devices/cpu/es5510/es5510.h
+index f189fd3..33ccf6a 100644
+--- a/src/devices/cpu/es5510/es5510.h
++++ b/src/devices/cpu/es5510/es5510.h
+@@ -113,6 +113,7 @@ public:
+ 	bool get_HALT() { return halt_asserted; }
+ 
+ 	void run_once();
++	void run_program(); // ShmupX
+ 	void list_program(void(p)(const char *, ...));
+ 
+ 	// for testing purposes
