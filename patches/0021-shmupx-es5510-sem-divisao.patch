@@ -1,0 +1,45 @@
+diff --git a/src/devices/cpu/es5510/es5510.cpp b/src/devices/cpu/es5510/es5510.cpp
+index dba2468..a3dc044 100644
+--- a/src/devices/cpu/es5510/es5510.cpp
++++ b/src/devices/cpu/es5510/es5510.cpp
+@@ -846,7 +846,20 @@ void es5510_device::execute_run() {
+ 			int32_t offset = gpr[pc];
+ 			switch(ramControl.access) {
+ 			case RAM_CONTROL_DELAY:
+-				ram.address = (((dbase + offset) % (dlength + memincrement)) & memmask) >> memshift;
++			{
++				// ShmupX: o mesmo resto da divisão, sem dividir quando o valor já está no intervalo (o caso
++				// comum). A divisão por instrução era ~9% do tempo do ESP.
++				int32_t const x = dbase + offset;
++				int32_t const m = dlength + memincrement;
++				int32_t r;
++				if (x >= 0 && x < m)
++					r = x;
++				else if (m > 0 && x >= m && x - m < m)
++					r = x - m;
++				else
++					r = x % m;
++				ram.address = (r & memmask) >> memshift;
++			}
+ 				LOG_EXEC(". Ram Control: Delay, base=%x, offset=%x, length=%x => address=%x\n", dbase >> memshift, offset >> memshift, (dlength + memincrement) >> memshift, ram.address);
+ 				break;
+ 			case RAM_CONTROL_TABLE_A:
+@@ -912,7 +925,8 @@ void es5510_device::execute_run() {
+ 				machl = mulacc.result;
+ 				int32_t tmp = mac_overflow ? (machl < 0 ? 0x00800000 : 0x007fffff) : (mulacc.result & 0x0000ffffff000000ULL) >> 24;
+ 				if (mulacc.dst & SRC_DST_REG) {
+-					write_reg(mulacc.cReg, tmp);
++					// ShmupX: registrador comum gravado aqui mesmo (write_reg não era expandido no laço)
++					if (mulacc.cReg < 0xc0) gpr[mulacc.cReg] = tmp & 0x00ffffff; else write_reg(mulacc.cReg, tmp);
+ 				}
+ 				if (mulacc.dst & SRC_DST_DELAY) {
+ 					write_to_dol(tmp);
+@@ -953,7 +967,7 @@ void es5510_device::execute_run() {
+ 				alu.result = alu_operation(alu.op, alu.aValue, alu.bValue, flags);
+ 				if (alu.op != OP_CMP) {
+ 					if (alu.dst & SRC_DST_REG) {
+-						write_reg(alu.aReg, alu.result);
++						if (alu.aReg < 0xc0) gpr[alu.aReg] = alu.result & 0x00ffffff; else write_reg(alu.aReg, alu.result);
+ 					}
+ 					if (alu.dst & SRC_DST_DELAY) {
+ 						write_to_dol(alu.result);

@@ -1,0 +1,18 @@
+diff --git a/src/devices/cpu/m68000/m68000.cpp b/src/devices/cpu/m68000/m68000.cpp
+index 847703e..4d3e255 100644
+--- a/src/devices/cpu/m68000/m68000.cpp
++++ b/src/devices/cpu/m68000/m68000.cpp
+@@ -166,6 +166,13 @@ void m68000_device::execute_run()
+ 					debugger_instruction_hook(m_ipc);
+ 			}
+ 			(this->*(m_handlers_f[m_inst_state]))();
++
++			// ShmupX: parado no STOP sem interrupção pendente, cada volta seguinte gasta 4 ciclos e não
++			// muda nada (as linhas de interrupção só mudam entre fatias de tempo). Gasta de uma vez as
++			// voltas que caberiam no resto da fatia, como o laço faria.
++			if(m_icount > 0 && m_ird == 0x4e72 && m_inst_state == m_decode_table[0x4e72] && !m_next_state &&
++					!m_int_next_state && (m_sr & SR_S) && !debugger_enabled())
++				m_icount -= (m_icount + 3) & ~3;
+ 		}
+ 
+ 		if(m_post_run)
