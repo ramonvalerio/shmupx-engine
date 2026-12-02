@@ -185,6 +185,11 @@ Certificação no Actions (run 46799876067, motor 9519ddb): os 13 jogos passaram
 | `dariusg` | 5,2% e 13,1% / 18 e 20 ms | 1,2% e 0,7% / 13 e 14 ms | 3,55 → 2,67 ms |
 | `batsugun` (base, mesma rodada) | | 0,3% e 0,6% / 13 e 15 ms | 2,71 ms |
 
+Segunda rodada (run 46804399871, o mesmo motor): o `dariusg` caiu numa máquina mais lenta (refazer um quadro 3,57 ms) e
+deu 8,9% e 6,5% / 19 e 18 ms, enquanto o `batsugun` caiu numa rápida (2,25 ms, 0,1% e 0,0%). Com a variação das máquinas
+do Actions (~30%), o `dariusg` só passa nas rápidas: ainda falta deixar o quadro refeito ~25% mais leve para ele passar
+com folga em qualquer uma.
+
 ### O que era o desync do Batsugun e do Grind Stormer
 
 O estado inicial era guardado com eventos ainda pendentes nas filas das linhas de entrada (o RESET do
