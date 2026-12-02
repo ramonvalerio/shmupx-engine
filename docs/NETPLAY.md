@@ -166,6 +166,25 @@ os PGM empatam com as bases já liberadas, que passam do limite de p95 de 10 ms 
 `ddp3` passam. O `dariusg` ainda reprova: refazer um quadro custa ~3,5 ms (68000 de som ~1,3, ESP ~1,4, 68EC020
 ~1,0, medidos num i7 com `SHMUPX_PROFILE`).
 
+### Darius Gaiden mais leve (2026-12-02)
+
+O perfilador por amostragem (o `shmupx-engine.exe` traz a tabela de símbolos) mostrou onde o quadro do `dariusg` pesa:
+o ESP era ~25% do tempo, o 68000 de som ~15%, o 68EC020 ~13%, o desenho ~15% (fora do quadro refeito). Mudanças, todas
+com o mesmo resultado da emulação original:
+
+- `patches/0021`: o programa do ESP (89 instruções por amostra no Darius Gaiden, um reverb) roda em `run_program`, ~1,5x
+  mais rápido que o `execute_run`. O teste `tools/es5510` compara o estado completo do ESP com o do código do upstream.
+- `patches/0022`: o 68000 parado no STOP gasta de uma vez o resto da fatia de tempo (o núcleo refazia o STOP a cada 4
+  ciclos; o 68000 de som da F3 passa ~20% do tempo assim). Vale para todo jogo com 68000.
+- O primeiro quadro refeito de um rollback não guarda de novo o estado que acabou de carregar (o SyncTest já refaz assim).
+
+Certificação no Actions (run 46799876067, motor 9519ddb): os 13 jogos passaram no SyncTest e ficaram com 0 desync.
+
+| Jogo | Antes: acima de um quadro / p95 | Depois: acima de um quadro / p95 | Refazer um quadro |
+|---|---|---|---|
+| `dariusg` | 5,2% e 13,1% / 18 e 20 ms | 1,2% e 0,7% / 13 e 14 ms | 3,55 → 2,67 ms |
+| `batsugun` (base, mesma rodada) | | 0,3% e 0,6% / 13 e 15 ms | 2,71 ms |
+
 ### O que era o desync do Batsugun e do Grind Stormer
 
 O estado inicial era guardado com eventos ainda pendentes nas filas das linhas de entrada (o RESET do
