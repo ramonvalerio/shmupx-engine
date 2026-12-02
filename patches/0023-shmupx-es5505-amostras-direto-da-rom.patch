@@ -1,3 +1,6 @@
+Taito F3 (som Taito EN): o ES5505 lê as amostras direto da ROM, com o mesmo cálculo de banco por voz do mapa de
+memória.
+
 diff --git a/src/devices/sound/es5506.h b/src/devices/sound/es5506.h
 index 372849f..6efb4ba 100644
 --- a/src/devices/sound/es5506.h

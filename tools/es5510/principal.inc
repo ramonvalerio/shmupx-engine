@@ -29,7 +29,9 @@ static void preparar(es5510_device &e, uint64_t semente, bool pequeno)
 		e.instr[pc] = in;
 	}
 	if (const char *prog = getenv("PROGRAMA")) {   // programa real, estado aleatório
-		FILE *f = fopen(prog, "rb"); fread(e.instr.get(), 8, 160, f); fclose(f);
+		FILE *f = fopen(prog, "rb");
+		if (!f || fread(e.instr.get(), 8, 160, f) != 160) { std::fprintf(stderr, "não li 160 instruções de %s\n", prog); std::exit(1); }
+		fclose(f);
 		// pipeline de entrada também aleatório (ciclos e E/S)
 	}
 	e.icount = 0;

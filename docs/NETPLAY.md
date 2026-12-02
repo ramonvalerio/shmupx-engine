@@ -172,7 +172,7 @@ O perfilador por amostragem (o `shmupx-engine.exe` traz a tabela de símbolos) m
 o ESP era ~25% do tempo, o 68000 de som ~15%, o 68EC020 ~13%, o desenho ~15% (fora do quadro refeito). Mudanças, todas
 com o mesmo resultado da emulação original:
 
-- `patches/0021`: o programa do ESP (89 instruções por amostra no Darius Gaiden, um reverb) roda em `run_program`, ~1,5x
+- `patches/0021`: o programa do ESP (89 instruções por amostra no Darius Gaiden, um reverb) roda em `run_program`, ~1,6x
   mais rápido que o `execute_run`. O teste `tools/es5510` compara o estado completo do ESP com o do código do upstream.
 - `patches/0022`: o 68000 parado no STOP gasta de uma vez o resto da fatia de tempo (o núcleo refazia o STOP a cada 4
   ciclos; o 68000 de som da F3 passa ~20% do tempo assim). Vale para todo jogo com 68000.
@@ -189,6 +189,40 @@ Segunda rodada (run 46804399871, o mesmo motor): o `dariusg` caiu numa máquina 
 deu 8,9% e 6,5% / 19 e 18 ms, enquanto o `batsugun` caiu numa rápida (2,25 ms, 0,1% e 0,0%). Com a variação das máquinas
 do Actions (~30%), o `dariusg` só passa nas rápidas: ainda falta deixar o quadro refeito ~25% mais leve para ele passar
 com folga em qualquer uma.
+
+As duas rodadas acima usaram o primeiro `0022`, que pulava o STOP uma instrução antes e não emulava igual ao original
+(achado com `tools/igualdade`); a velocidade era quase a mesma. Com o `0022` certo e o primeiro `0021` (run 46821861566):
+`dariusg` 3,2% e 4,8% / 16 e 17 ms, refazer um quadro 3,05 ms; `batsugun` 0,1% e 0,0%, 1,72 ms. Com o `run_dariusg` e o
+`0023` (motor 9331ecb, run 46875835849) o `dariusg` reprovou de novo, junto com `bgaregga`, `batsugun`, `ket` e `ddp3`,
+que já estavam liberados: a rodada caiu em máquinas lentas.
+
+### Darius Gaiden: laço de espera e tilemaps (2026-12-02)
+
+Medido num motor Linux compilado no Ryzen 7 7840HS (mesma fonte e patches, só os drivers do teste), com o teste entre
+dois motores (rede `40,10,2`, 3 a 4 minutos):
+
+| Motor | Refazer um quadro | p95 (anfitrião / convidado) | Acima de um quadro |
+|---|---|---|---|
+| 9331ecb | 1,53 a 1,55 ms | 8 / 9 ms | 0% |
+| + `0024` e `0025` | 1,33 a 1,37 ms | 7 / 8 ms | 0% |
+| + `0026` | 1,26 a 1,28 ms | 6 / 8 ms | 0% |
+
+- `patches/0024`: 58% das instruções do 68EC020 eram o laço de espera do jogo, que só gira o gerador aleatório até a
+  interrupção. O núcleo adianta as voltas inteiras que cabem na fatia de tempo, com o mesmo resultado. O 68EC020 caiu de
+  0,47 para 0,26 ms por quadro.
+- `patches/0026`: cada rollback fazia o quadro seguinte desenhar de novo todos os tilemaps (~1,4 ms, ~7% da CPU da
+  partida, fora do tempo medido do rollback). Agora só o tile que mudou é desenhado. Imagens idênticas às de antes
+  (`VOLTAR=1 tools/igualdade/comparar.sh`).
+- Conferido contra o motor da main (a943f06): save state igual no quadro 3600, registradores das duas CPUs iguais a cada
+  quadro por 10.800 quadros jogando por script, SyncTest ok e 0 desync.
+
+Um lado da dupla fica um quadro mais fundo que o outro (rollbacks de 4 quadros contra 3), e troca de uma partida para a
+outra. Com o quadro refeito a ~3 ms (motor instrumentado, parecido com as máquinas lentas do Actions) o lado de 4 quadros
+deu 8% acima de um quadro e p95 de 18 ms, e o de 3 quadros 0,15% e 13 ms: é a diferença entre passar e reprovar.
+
+O que sobra no quadro refeito: 68000 de som ~30%, ESP ~19%, 68EC020 ~17%, ES5505 ~9%, guardar o estado ~10%. Medido e
+deixado de fora: build com PGO (−8%, dobra o tempo do build e precisa rodar os jogos no Actions), leitura de memória
+do 68000 sem chamada virtual (~3%) e log de desfazer da DRAM do ESP (~4%, mexe na troca de estado da dupla).
 
 ### O que era o desync do Batsugun e do Grind Stormer
 

@@ -1,0 +1,148 @@
+Darius Gaiden (Taito F3): o 68EC020 adianta o laço de espera do jogo (0x2320, que só gira o gerador aleatório
+até a interrupção) com o mesmo resultado: mesmos ciclos, mesmo valor final, registradores e flags.
+
+diff --git a/src/devices/cpu/m68000/m68kcpu.cpp b/src/devices/cpu/m68000/m68kcpu.cpp
+index 8fc70887..7975a83d 100644
+--- a/src/devices/cpu/m68000/m68kcpu.cpp
++++ b/src/devices/cpu/m68000/m68kcpu.cpp
+@@ -832,6 +832,85 @@ bool m68000_musashi_device::memory_translate(int spacenum, int intention, offs_t
+ 
+ 
+ 
++// ShmupX: laço de espera conhecido (Darius Gaiden: jsr/jsr/move.l/muls.l/addq.l/move.l/swap/rts/rts/bra, que só gira o
++// gerador aleatório até a interrupção). O driver passa o endereço e o código é conferido aqui. A cada chegada ao começo
++// do laço, gasta de uma vez as voltas inteiras que cabem na fatia: mesmos ciclos, gerador, D0 e flags. Sem o estado de
++// quem acabou de dar uma volta (prefetch, cache de instruções, pilha), adianta só o gerador e deixa a última volta.
++void m68000_musashi_device::shmupx_idle_loop(u32 head)
++{
++	auto const w = [this] (u32 a) -> u32 { return m_ospace->read_word(a); };
++	if (w(head) != 0x4eb9 || w(head + 6) != 0x60f8)
++		return;
++	u32 const f1 = (w(head + 2) << 16) | w(head + 4);
++	if (w(f1) != 0x4eb8 || w(f1 + 4) != 0x4e75)
++		return;
++	u32 const f2 = u32(s32(s16(w(f1 + 2))));
++	u32 const addq = w(f2 + 12);
++	if (w(f2) != 0x202d || w(f2 + 4) != 0x4c3c || (w(f2 + 6) & 0xf7ff) != 0 || (addq & 0xf1ff) != 0x5080
++			|| w(f2 + 14) != 0x2b40 || w(f2 + 16) != w(f2 + 2) || w(f2 + 18) != 0x4840 || w(f2 + 20) != 0x4e75)
++		return;
++	s32 cycles = 0;
++	for (u32 op : { u32(0x4eb9), u32(0x60f8), u32(0x4eb8), u32(0x4e75), u32(0x202d), u32(0x4c3c), addq, u32(0x2b40), u32(0x4840), u32(0x4e75) })
++		cycles += m_cyc_instruction[op];
++	if (cycles <= 0)
++		return;
++	m_shmupx_idle_f1 = f1;
++	m_shmupx_idle_f2 = f2;
++	m_shmupx_idle_pref = w(head + 8);
++	m_shmupx_idle_disp = u32(s32(s16(w(f2 + 2))));
++	m_shmupx_idle_mul = (w(f2 + 8) << 16) | w(f2 + 10);
++	m_shmupx_idle_add = (((addq >> 9) - 1) & 7) + 1;
++	m_shmupx_idle_cycles = cycles;
++	m_shmupx_idle_pc = head;
++}
++
++void m68000_musashi_device::shmupx_idle_skip()
++{
++	u32 const addr = REG_A()[5] + m_shmupx_idle_disp;
++	u32 const sp = REG_SP();
++	if (m_t1_flag || m_t0_flag || debugger_enabled())
++		return;
++	for (u32 a : { addr, addr + 3, sp - 8, sp - 1 })
++		if (!m_space->get_read_ptr(a) || !m_space->get_write_ptr(a))
++			return;
++	bool steady = m_pref_addr == m_shmupx_idle_pc + 8 && m_pref_data == m_shmupx_idle_pref
++			&& m_mmu_tmp_fc == (m_s_flag | FUNCTION_CODE_USER_PROGRAM) && m_mmu_tmp_rw == 1 && m_mmu_tmp_sz == M68K_SZ_WORD
++			&& !m_mmu_tmp_buserror_occurred
++			&& m_read32(sp - 4) == m_shmupx_idle_pc + 6 && m_read32(sp - 8) == m_shmupx_idle_f1 + 4;
++	if (steady && (m_cacr & M68K_CACR_EI) && !(m_cacr & M68K_CACR_FI) && (m_cpu_type & (CPU_TYPE_EC020 | CPU_TYPE_020)))
++	{
++		u32 const super = m_s_flag ? 0x1000000 : 0;
++		for (auto [start, end] : { std::pair(m_shmupx_idle_pc, m_shmupx_idle_pc + 8), std::pair(m_shmupx_idle_f1, m_shmupx_idle_f1 + 6), std::pair(m_shmupx_idle_f2, m_shmupx_idle_f2 + 22) })
++			for (u32 a = start & ~u32(3); a <= end && steady; a += 4)
++			{
++				int const idx = (a >> 2) & 0x3f;
++				steady = m_ic_valid[idx] && m_ic_address[idx] == ((a >> 8) | super);
++			}
++	}
++	s32 const n = (m_icount - 1) / m_shmupx_idle_cycles - (steady ? 0 : 1);
++	if (n < 1)
++		return;
++	u32 x = m_read32(addr);
++	u32 t = 0;
++	for (s32 i = 0; i < n; i++)
++	{
++		t = x * m_shmupx_idle_mul;
++		x = t + m_shmupx_idle_add;
++	}
++	m_write32(addr, x);
++	if (steady)
++	{
++		u32 const d0 = rotl_32(x, 16);
++		REG_D()[0] = d0;
++		m_n_flag = NFLAG_32(d0);
++		m_not_z_flag = d0;
++		m_v_flag = VFLAG_CLEAR;
++		m_c_flag = CFLAG_CLEAR;
++		m_x_flag = CFLAG_ADD_32(m_shmupx_idle_add, t, x);
++	}
++	m_icount -= n * m_shmupx_idle_cycles;
++}
++
+ void m68000_musashi_device::execute_run()
+ {
+ 	// Softfloat's rounding mode and precision are globals shared across all
+@@ -930,6 +1009,9 @@ void m68000_musashi_device::execute_run()
+ 			{
+ 			if (!m_can_instruction_restart)
+ 			{
++				// ShmupX: laço de espera (shmupx_idle_loop)
++				if (m_pc == m_shmupx_idle_pc && m_icount > m_shmupx_idle_cycles)
++					shmupx_idle_skip();
+ 				m_run_mode = RUN_MODE_NORMAL;
+ 				/* Read an instruction and call its handler */
+ 				m_ir = m68ki_read_imm_16();
+diff --git a/src/devices/cpu/m68000/m68kmusashi.h b/src/devices/cpu/m68000/m68kmusashi.h
+index b763a631..cb26887d 100644
+--- a/src/devices/cpu/m68000/m68kmusashi.h
++++ b/src/devices/cpu/m68000/m68kmusashi.h
+@@ -124,6 +124,7 @@ public:
+ 	bool get_fpu_enable() const { return m_has_fpu; }
+ 	void set_buserror_details(u32 fault_addr, u8 rw, u8 fc, bool rerun = false);
+ 	void restart_this_instruction();
++	void shmupx_idle_loop(u32 head); // ShmupX: laço de espera do jogo em head (m68kcpu.cpp)
+ 
+ protected:
+ 	m68000_musashi_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock,
+@@ -237,6 +238,17 @@ protected:
+ 
+ 	address_space *m_space, *m_ospace;
+ 
++	// ShmupX: laço de espera (shmupx_idle_loop)
++	void shmupx_idle_skip();
++	u32 m_shmupx_idle_pc = ~u32(0);
++	u32 m_shmupx_idle_f1 = 0;
++	u32 m_shmupx_idle_f2 = 0;
++	u32 m_shmupx_idle_disp = 0;
++	u32 m_shmupx_idle_mul = 0;
++	u32 m_shmupx_idle_add = 0;
++	u32 m_shmupx_idle_pref = 0;
++	s32 m_shmupx_idle_cycles = 0;
++
+ 	u32      m_iotemp;
+ 
+ 	/* save state data */
+diff --git a/src/mame/taito/taito_f3.cpp b/src/mame/taito/taito_f3.cpp
+index e37846d1..0362f13c 100644
+--- a/src/mame/taito/taito_f3.cpp
++++ b/src/mame/taito/taito_f3.cpp
+@@ -423,6 +423,10 @@ void taito_f3_state::machine_start()
+ 	m_interrupt3_timer = timer_alloc(FUNC(taito_f3_state::trigger_int3), this);
+ 
+ 	save_item(NAME(m_coin_word));
++
++	// ShmupX: laço de espera do Darius Gaiden adiantado pelo 68EC020, com o mesmo resultado
++	if (m_game == DARIUSG)
++		downcast<m68000_musashi_device &>(*m_maincpu).shmupx_idle_loop(0x2320);
+ }
+ 
+ void taito_f3_state::machine_reset()

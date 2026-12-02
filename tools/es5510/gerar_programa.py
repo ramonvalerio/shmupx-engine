@@ -48,7 +48,7 @@ TIPOS = {'cycle': 'ram_cycle_t', 'access': 'ram_control_access_t', 'io': 'bool',
          'cReg': 'uint8_t', 'dReg': 'uint8_t', 'mul_idx': 'uint16_t', 'alu_idx': 'uint16_t', 'mul_special': 'bool',
          'alu_special': 'bool'}
 
-inicio = s.index('\tbool ended = false;\n')
+inicio = s.index('\tdecoded_t beyond;\n\tbool ended = false;\n')
 laco = '\twhile (!ended) {\n'
 i = s.index(laco, inicio)
 corpo_ini = i + len(laco)
@@ -58,7 +58,7 @@ cabeca = s[:inicio]
 cauda = s[fecha + len('\n\t}\n'):]
 
 velho_decode = """		uint64_t const in = ins[pc_];
-		decoded_t &k = decoded[pc_];
+		decoded_t &k = pc_ < std::size(decoded) ? decoded[pc_] : beyond;
 		if (k.raw != in)
 			decode(k, in);
 """

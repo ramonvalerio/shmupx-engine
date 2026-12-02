@@ -1,0 +1,28 @@
+O pump do ESP (Taito F3) só mede o tempo de cada amostra com SHMUPX_PROFILE (eram duas leituras do relógio
+por amostra, ~1000 por quadro).
+
+diff --git a/src/devices/sound/esqpump.cpp b/src/devices/sound/esqpump.cpp
+index 7c465e9f..fcf15bf9 100644
+--- a/src/devices/sound/esqpump.cpp
++++ b/src/devices/sound/esqpump.cpp
+@@ -88,11 +88,15 @@ void esq_5505_5510_pump_device::sound_stream_update(sound_stream &stream)
+ 	m_esp->ser_w(7, m_esp->ser_r(1) + m_esp->ser_r(3) + m_esp->ser_r(5));
+ #else
+ 	if (!m_esp_halted) {
+-		osd_ticks_t a = osd_ticks();
+-		m_esp->run_once();
+-		osd_ticks_t b = osd_ticks();
+-		ticks_spent_processing += (b - a);
+-		shmupx_netplay::count_dsp_ticks(b - a); // ShmupX: custo do ESP no resumo da dupla online
++		// ShmupX: tempo do ESP (resumo da dupla online) só com SHMUPX_PROFILE: duas leituras do relógio por amostra
++		if (shmupx_netplay::profiling()) {
++			osd_ticks_t a = osd_ticks();
++			m_esp->run_once();
++			osd_ticks_t b = osd_ticks();
++			ticks_spent_processing += (b - a);
++			shmupx_netplay::count_dsp_ticks(b - a);
++		} else
++			m_esp->run_once();
+ 		samples_processed++;
+ 	}
+ #endif

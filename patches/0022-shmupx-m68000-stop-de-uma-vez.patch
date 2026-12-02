@@ -1,3 +1,6 @@
+68000 parado no STOP sem interrupção pendente: gasta de uma vez o resto da fatia de tempo, em voltas de 4 ciclos
+como o laço faria.
+
 diff --git a/src/devices/cpu/m68000/m68000.cpp b/src/devices/cpu/m68000/m68000.cpp
 index 847703e..022d76e 100644
 --- a/src/devices/cpu/m68000/m68000.cpp

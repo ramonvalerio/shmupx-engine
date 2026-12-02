@@ -1,5 +1,8 @@
+ESP (ES5510) da Taito F3 mais leve com o mesmo resultado: run_program para qualquer programa (~1,6x) e run_dariusg,
+gerado para o programa do Darius Gaiden (src/emu/es5510_programas.ipp, ~3,3x).
+
 diff --git a/src/devices/cpu/es5510/es5510.cpp b/src/devices/cpu/es5510/es5510.cpp
-index dba2468..747536a 100644
+index dba24689..562b21e6 100644
 --- a/src/devices/cpu/es5510/es5510.cpp
 +++ b/src/devices/cpu/es5510/es5510.cpp
 @@ -22,6 +22,7 @@
@@ -37,7 +40,7 @@ index dba2468..747536a 100644
  }
  
  int8_t countLowOnes(int32_t x) {
-@@ -1323,3 +1323,341 @@ int32_t es5510_device::alu_operation(uint8_t op, int32_t a, int32_t b, uint8_t &
+@@ -1323,3 +1323,342 @@ int32_t es5510_device::alu_operation(uint8_t op, int32_t a, int32_t b, uint8_t &
  		return 0;
  	}
  }
@@ -167,12 +170,13 @@ index dba2468..747536a 100644
 +		}
 +	};
 +
++	decoded_t beyond;
 +	bool ended = false;
 +	while (!ended) {
 +		r_pp = r_p;
 +		r_p = r_n;
 +		uint64_t const in = ins[pc_];
-+		decoded_t &k = decoded[pc_];
++		decoded_t &k = pc_ < std::size(decoded) ? decoded[pc_] : beyond;
 +		if (k.raw != in)
 +			decode(k, in);
 +
@@ -380,7 +384,7 @@ index dba2468..747536a 100644
 +// ShmupX: run_program já resolvido para programas conhecidos (gerado por tools/es5510/gerar_programa.py)
 +#include "es5510_programas.ipp"
 diff --git a/src/devices/cpu/es5510/es5510.h b/src/devices/cpu/es5510/es5510.h
-index f189fd3..b9a9e44 100644
+index f189fd3b..b9a9e442 100644
 --- a/src/devices/cpu/es5510/es5510.h
 +++ b/src/devices/cpu/es5510/es5510.h
 @@ -113,6 +113,8 @@ public:
