@@ -109,7 +109,9 @@ while time.time() < fim and proc.poll() is None:
             rvas[rva] += 1
         n += 1
     k32.ResumeThread(h)
-    time.sleep(0.0005)
+    espera = time.perf_counter() + 0.0005  # sleep curto no Windows pode durar 15 ms
+    while time.perf_counter() < espera:
+        pass
 proc.kill()
 pickle.dump((rvas, syms), open(saida + '.pkl', 'wb'))
 with open(saida, 'w') as f:
