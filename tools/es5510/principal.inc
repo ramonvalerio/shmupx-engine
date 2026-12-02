@@ -12,7 +12,7 @@ static uint8_t reg_aleatorio(bool pequeno)
 static void preparar(es5510_device &e, uint64_t semente, bool pequeno)
 {
 	rng.seed(semente);
-	e.gpr = std::make_unique<int32_t[]>(0xc0);
+	e.gpr = std::make_unique<int32_t[]>(257);
 	e.instr = std::make_unique<uint64_t[]>(160);
 	e.dram = std::make_unique<int16_t[]>(es5510_device::DRAM_SIZE);
 	for (int i = 0; i < 0xc0; i++) e.gpr[i] = int32_t(rnd() & (pequeno ? 0x3f : 0xffffff));

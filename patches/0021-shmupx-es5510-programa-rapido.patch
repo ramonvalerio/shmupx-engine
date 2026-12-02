@@ -1,15 +1,17 @@
 diff --git a/src/devices/cpu/es5510/es5510.cpp b/src/devices/cpu/es5510/es5510.cpp
-index dba2468..83b00c0 100644
+index dba2468..d36129f 100644
 --- a/src/devices/cpu/es5510/es5510.cpp
 +++ b/src/devices/cpu/es5510/es5510.cpp
-@@ -22,6 +22,7 @@
- #include <cstdarg>
- #include <cstdio>
- #include <algorithm>
-+#include <cstring>
+@@ -587,7 +587,8 @@ void es5510_device::ser_w(int offset, int16_t data)
+ }
  
- // Should writes to DOL, which is 16 bits wide, round towards zero?
- // This seems to fix a noise issue, but may not be what the hardware does.
+ void es5510_device::device_start() {
+-	gpr = std::make_unique<int32_t[]>(0xc0);     // 24 bits, right justified
++	// ShmupX: 0xc0 GPRs e, depois deles, o banco de registradores do run_program (o save state guarda só os GPRs)
++	gpr = std::make_unique<int32_t[]>(257);     // 24 bits, right justified
+ 	instr = std::make_unique<uint64_t[]>(160);    // 48 bits, right justified
+ 	dram = std::make_unique<int16_t[]>(DRAM_SIZE);   // there are up to 20 address bits (at least 16 expected), left justified within the 24 bits of a gpr or dadr; we preallocate all of it.
+ 	set_icountptr(icount);
 @@ -1100,12 +1101,9 @@ void es5510_device::run_once()
  	set_HALT(true);
  
@@ -26,7 +28,7 @@ index dba2468..83b00c0 100644
  }
  
  int8_t countLowOnes(int32_t x) {
-@@ -1323,3 +1321,339 @@ int32_t es5510_device::alu_operation(uint8_t op, int32_t a, int32_t b, uint8_t &
+@@ -1323,3 +1321,338 @@ int32_t es5510_device::alu_operation(uint8_t op, int32_t a, int32_t b, uint8_t &
  		return 0;
  	}
  }
@@ -59,8 +61,9 @@ index dba2468..83b00c0 100644
 +	alu_t a = alu;
 +	mulacc_t m = mulacc;
 +
-+	int32_t rf[257]; // 256: destino descartado
-+	std::memcpy(rf, g, 0xc0 * 4);
++	// o banco é o próprio array dos GPR (257 posições; o save state guarda as 0xc0 primeiras): 0xc0..0xff são os
++	// registradores especiais já calculados e 256 é o destino de uma escrita sem efeito
++	int32_t *const rf = g;
 +	for (int i = 0xc0; i < 234; i++) rf[i] = 0;
 +	rf[234] = (ser0r) << 8; rf[235] = (ser0l) << 8; rf[236] = (ser1r) << 8; rf[237] = (ser1l) << 8;
 +	rf[238] = (ser2r) << 8; rf[239] = (ser2l) << 8; rf[240] = (ser3r) << 8; rf[241] = (ser3l) << 8;
@@ -313,8 +316,6 @@ index dba2468..83b00c0 100644
 +
 +		++pc_;
 +	}
-+	std::memcpy(g, rf, 0xc0 * 4);
-+
 +	pc = pc_;
 +	ram = r_n;
 +	ram_p = r_p;
