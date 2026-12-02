@@ -1,17 +1,19 @@
 diff --git a/src/devices/cpu/m68000/m68000.cpp b/src/devices/cpu/m68000/m68000.cpp
-index 847703e..4d3e255 100644
+index 847703e..022d76e 100644
 --- a/src/devices/cpu/m68000/m68000.cpp
 +++ b/src/devices/cpu/m68000/m68000.cpp
-@@ -166,6 +166,13 @@ void m68000_device::execute_run()
+@@ -165,7 +165,15 @@ void m68000_device::execute_run()
+ 				if(debugger_enabled())
  					debugger_instruction_hook(m_ipc);
  			}
++			// ShmupX: parado no STOP sem interrupção pendente, cada volta seguinte do STOP gasta 4 ciclos e
++			// não muda nada (as linhas de interrupção só mudam entre fatias de tempo). Depois de o próprio
++			// STOP rodar (não da instrução anterior, que já deixa o STOP como próximo estado), gasta de uma
++			// vez as voltas que caberiam no resto da fatia, como o laço faria.
++			u32 const executed = m_inst_state;
  			(this->*(m_handlers_f[m_inst_state]))();
-+
-+			// ShmupX: parado no STOP sem interrupção pendente, cada volta seguinte gasta 4 ciclos e não
-+			// muda nada (as linhas de interrupção só mudam entre fatias de tempo). Gasta de uma vez as
-+			// voltas que caberiam no resto da fatia, como o laço faria.
-+			if(m_icount > 0 && m_ird == 0x4e72 && m_inst_state == m_decode_table[0x4e72] && !m_next_state &&
-+					!m_int_next_state && (m_sr & SR_S) && !debugger_enabled())
++			if(m_icount > 0 && executed == m_decode_table[0x4e72] && m_ird == 0x4e72 && m_inst_state == executed &&
++					!m_next_state && !m_int_next_state && (m_sr & SR_S) && !debugger_enabled())
 +				m_icount -= (m_icount + 3) & ~3;
  		}
  
