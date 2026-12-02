@@ -1,5 +1,5 @@
 diff --git a/src/devices/cpu/es5510/es5510.cpp b/src/devices/cpu/es5510/es5510.cpp
-index dba2468..3c7e1c5 100644
+index dba2468..83b00c0 100644
 --- a/src/devices/cpu/es5510/es5510.cpp
 +++ b/src/devices/cpu/es5510/es5510.cpp
 @@ -22,6 +22,7 @@
@@ -26,7 +26,7 @@ index dba2468..3c7e1c5 100644
  }
  
  int8_t countLowOnes(int32_t x) {
-@@ -1323,3 +1321,322 @@ int32_t es5510_device::alu_operation(uint8_t op, int32_t a, int32_t b, uint8_t &
+@@ -1323,3 +1321,339 @@ int32_t es5510_device::alu_operation(uint8_t op, int32_t a, int32_t b, uint8_t &
  		return 0;
  	}
  }
@@ -59,7 +59,7 @@ index dba2468..3c7e1c5 100644
 +	alu_t a = alu;
 +	mulacc_t m = mulacc;
 +
-+	int32_t rf[256];
++	int32_t rf[257]; // 256: destino descartado
 +	std::memcpy(rf, g, 0xc0 * 4);
 +	for (int i = 0xc0; i < 234; i++) rf[i] = 0;
 +	rf[234] = (ser0r) << 8; rf[235] = (ser0l) << 8; rf[236] = (ser1r) << 8; rf[237] = (ser1l) << 8;
@@ -133,6 +133,16 @@ index dba2468..3c7e1c5 100644
 +		default: break;
 +		}
 +	};
++
++	// destino de uma escrita em registrador: GPR, nenhum efeito (DESCARTE) ou especial (wr)
++	auto target = [] (uint8_t reg, bool to_reg, uint16_t &idx, bool &special) {
++		special = to_reg && reg >= 234 && reg <= 251;
++		idx = to_reg && reg < 0xc0 ? reg : 256;
++	};
++	uint16_t mul_idx, alu_idx;
++	bool mul_special, alu_special;
++	target(m.cReg, (m.dst & SRC_DST_REG) != 0, mul_idx, mul_special);
++	target(a.aReg, (a.dst & SRC_DST_REG) != 0, alu_idx, alu_special);
 +
 +	// write_to_dol
 +	auto to_dol = [&] (int32_t value) {
@@ -209,15 +219,13 @@ index dba2468..3c7e1c5 100644
 +		// resultado do multiplicador N-1
 +		if (m.write_result) {
 +			m.product = mul_32x32(util::sext(m.cValue, 24), util::sext(m.dValue, 24)) << mulshift_;
-+			if (m.accumulate)
-+				m.result = m.product + machl_;
-+			else
-+				m.result = m.product;
++			m.result = m.product + (m.accumulate ? machl_ : 0);
 +			ovf = m.result < -(s64(1) << 47) || m.result >= (s64(1) << 47);
 +			machl_ = m.result;
 +			upd_mac();
 +			int32_t const tmp = ovf ? (machl_ < 0 ? 0x00800000 : 0x007fffff) : (m.result & 0x0000ffffff000000ULL) >> 24;
-+			if (m.dst & SRC_DST_REG)
++			rf[mul_idx] = tmp & 0x00ffffff;
++			if (mul_special)
 +				wr(m.cReg, tmp);
 +			if (m.dst & SRC_DST_DELAY)
 +				to_dol(tmp);
@@ -230,6 +238,8 @@ index dba2468..3c7e1c5 100644
 +		m.dst = k.mac_dst;
 +		m.accumulate = k.accumulate;
 +		m.write_result = !skip;
++		mul_idx = k.mul_idx;
++		mul_special = k.mul_special;
 +		if (m.src == SRC_DST_REG) {
 +			m.cValue = rd(m.cReg);
 +		} else {
@@ -244,7 +254,8 @@ index dba2468..3c7e1c5 100644
 +			// MOV (a maior parte dos programas) não mexe nas flags
 +			a.result = a.op == 0x9 ? a.bValue : alu_operation(a.op, a.aValue, a.bValue, flags);
 +			if (a.op != OP_CMP) {
-+				if (a.dst & SRC_DST_REG)
++				rf[alu_idx] = a.result & 0x00ffffff;
++				if (alu_special)
 +					wr(a.aReg, a.result);
 +				if (a.dst & SRC_DST_DELAY)
 +					to_dol(a.result);
@@ -263,6 +274,8 @@ index dba2468..3c7e1c5 100644
 +		a.dst = k.alu_dst;
 +		a.write_result = !skip || (a.op == OP_CMP);
 +		a.update_ccr = !skippable || (a.op == OP_CMP);
++		alu_idx = k.alu_idx;
++		alu_special = k.alu_special;
 +
 +		if (a.op == 0xf) {
 +			// END com o HALT ligado (alu_operation_end): para aqui, sem voltar o PC a 0
@@ -348,9 +361,13 @@ index dba2468..3c7e1c5 100644
 +	k.bReg = (in >> 24) & 0xff;
 +	k.cReg = (uint8_t)((in >> 32) & 0xff);
 +	k.dReg = (uint8_t)((in >> 40) & 0xff);
++	k.mul_special = (k.mac_dst & SRC_DST_REG) && k.cReg >= 234 && k.cReg <= 251;
++	k.mul_idx = (k.mac_dst & SRC_DST_REG) && k.cReg < 0xc0 ? k.cReg : 256;
++	k.alu_special = (k.alu_dst & SRC_DST_REG) && k.aReg >= 234 && k.aReg <= 251;
++	k.alu_idx = (k.alu_dst & SRC_DST_REG) && k.aReg < 0xc0 ? k.aReg : 256;
 +}
 diff --git a/src/devices/cpu/es5510/es5510.h b/src/devices/cpu/es5510/es5510.h
-index f189fd3..9a20502 100644
+index f189fd3..d251f41 100644
 --- a/src/devices/cpu/es5510/es5510.h
 +++ b/src/devices/cpu/es5510/es5510.h
 @@ -113,6 +113,7 @@ public:
@@ -361,7 +378,7 @@ index f189fd3..9a20502 100644
  	void list_program(void(p)(const char *, ...));
  
  	// for testing purposes
-@@ -192,6 +193,19 @@ private:
+@@ -192,6 +193,21 @@ private:
  	alu_t alu;
  	mulacc_t mulacc;
  	ram_t ram, ram_p, ram_pp; // ram operations for cycles N, N-1 and N-2
@@ -375,6 +392,8 @@ index f189fd3..9a20502 100644
 +		op_src_dst_t mac_src, mac_dst, alu_src, alu_dst;
 +		bool skippable, accumulate, one_operand;
 +		uint8_t op, aReg, bReg, cReg, dReg;
++		uint16_t mul_idx, alu_idx; // GPR de destino, ou 256 (sem efeito)
++		bool mul_special, alu_special; // destino é um registrador especial (write_reg)
 +	};
 +	decoded_t decoded[160];
 +	void decode(decoded_t &k, uint64_t in);
