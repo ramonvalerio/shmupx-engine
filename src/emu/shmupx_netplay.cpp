@@ -1075,10 +1075,12 @@ uint16_t local_for(int frame)
 	return frame <= g.local_last ? g.local[idx(frame)] : 0;
 }
 
-// quadro da dupla: guarda o estado, trava as entradas e emula
-void run_net_frame(running_machine &machine, int frame, bool resim)
+// quadro da dupla: guarda o estado, trava as entradas e emula. O primeiro quadro refeito de um rollback
+// não guarda: o estado acabou de ser carregado desse mesmo slot (o SyncTest também refaz sem guardar)
+void run_net_frame(running_machine &machine, int frame, bool resim, bool save = true)
 {
-	save_slot(machine, frame);
+	if (save)
+		save_slot(machine, frame);
 	// diagnóstico: CRC dos primeiros quadros, para achar o primeiro que diverge entre os dois
 	if (!resim && !g.dump_dir.empty() && frame < 240 && g.ring[frame % RING].frame == frame)
 		emit("\"event\":\"crc\",\"frame\":%d,\"crc\":%u", frame, state_crc(g.ring[frame % RING].data));
@@ -1122,7 +1124,7 @@ void rollback(running_machine &machine, int from)
 	g.resimulated += depth;
 	g.max_rollback = std::max(g.max_rollback, depth);
 	for (int f = from; f < g.frame; f++)
-		run_net_frame(machine, f, true);
+		run_net_frame(machine, f, true, f != from);
 	double const ms = elapsed_ms(started);
 	g.worst_rollback_ms = std::max(g.worst_rollback_ms, ms);
 	g.worst_rollback_total = std::max(g.worst_rollback_total, ms);
