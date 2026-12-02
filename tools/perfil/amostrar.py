@@ -5,7 +5,7 @@
 # Suspende a thread mais ocupada ~2000 vezes por segundo, lê o RIP e soma por função (tabela de símbolos COFF do
 # executável; o build não remove os símbolos). Fora do executável, soma pela DLL. Grava também <saida>.pkl com os
 # endereços brutos (RVA) para ver instrução por instrução (capstone).
-import bisect, collections, ctypes, ctypes.wintypes as wt, pickle, struct, subprocess, sys, time
+import bisect, collections, os, ctypes, ctypes.wintypes as wt, pickle, struct, subprocess, sys, time
 
 exe, segundos, saida = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 args = sys.argv[sys.argv.index('--') + 1:]
@@ -41,7 +41,7 @@ def nome(rva):
 k32 = ctypes.WinDLL('kernel32', use_last_error=True)
 k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
 k32.OpenThread.restype = wt.HANDLE
-proc = subprocess.Popen([exe] + args, cwd=exe.rsplit('\', 1)[0], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+proc = subprocess.Popen([exe] + args, cwd=os.path.dirname(os.path.abspath(exe)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(4)
 
 class THREADENTRY32(ctypes.Structure):
