@@ -1,8 +1,9 @@
 # Gera comparar.cpp: o execute_run do ES5510 do upstream e o run_program do ShmupX lado a lado, fora do MAME.
-#   python gerar.py <es5510.cpp upstream> <es5510.h upstream> <es5510.cpp com os patches> <es5510.h com os patches> <saida.cpp>
+#   python gerar.py <es5510.cpp upstream> <es5510.h upstream> <es5510.cpp com os patches> <es5510.h com os patches>
+#                   <es5510_programas.ipp> <saida.cpp>
 import re, sys
 
-up_cpp, up_h, novo_cpp, novo_h, saida = sys.argv[1:6]
+up_cpp, up_h, novo_cpp, novo_h, programas, saida = sys.argv[1:7]
 t = open(up_cpp, encoding='utf-8').read()
 hdr = open(up_h, encoding='utf-8').read()
 n_cpp = open(novo_cpp, encoding='utf-8').read()
@@ -19,6 +20,7 @@ execute_run = entre(t, 'void es5510_device::execute_run()', 'std::unique_ptr<uti
 resto = t[t.index('#if VERBOSE_EXEC\n#define RETURN_GPR'):]
 resto = resto[:resto.index('void es5510_device::run_once()')] + resto[resto.index('int8_t countLowOnes'):]
 run_program = n_cpp[n_cpp.index('// ShmupX: o programa do ESP até o END'):]
+run_program = run_program.replace('#include "es5510_programas.ipp"', open(programas, encoding='utf-8').read())
 membros = entre(n_h, '\t// ShmupX: instruções já separadas', '\tvoid decode(') + '\tvoid decode(decoded_t &k, uint64_t in);\n'
 
 # membros da classe (sem o que depende do MAME)
@@ -52,6 +54,7 @@ struct es5510_device {{
 	static constexpr uint32_t DRAM_MASK = (DRAM_SIZE-1);
 	void execute_run();
 	void run_program();
+	bool run_dariusg();
 {classe}
 {membros}
 }};

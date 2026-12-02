@@ -1,8 +1,16 @@
 diff --git a/src/devices/cpu/es5510/es5510.cpp b/src/devices/cpu/es5510/es5510.cpp
-index dba2468..d36129f 100644
+index dba2468..747536a 100644
 --- a/src/devices/cpu/es5510/es5510.cpp
 +++ b/src/devices/cpu/es5510/es5510.cpp
-@@ -587,7 +587,8 @@ void es5510_device::ser_w(int offset, int16_t data)
+@@ -22,6 +22,7 @@
+ #include <cstdarg>
+ #include <cstdio>
+ #include <algorithm>
++#include <cstring>
+ 
+ // Should writes to DOL, which is 16 bits wide, round towards zero?
+ // This seems to fix a noise issue, but may not be what the hardware does.
+@@ -587,7 +588,8 @@ void es5510_device::ser_w(int offset, int16_t data)
  }
  
  void es5510_device::device_start() {
@@ -12,7 +20,7 @@ index dba2468..d36129f 100644
  	instr = std::make_unique<uint64_t[]>(160);    // 48 bits, right justified
  	dram = std::make_unique<int16_t[]>(DRAM_SIZE);   // there are up to 20 address bits (at least 16 expected), left justified within the 24 bits of a gpr or dadr; we preallocate all of it.
  	set_icountptr(icount);
-@@ -1100,12 +1101,9 @@ void es5510_device::run_once()
+@@ -1100,12 +1102,10 @@ void es5510_device::run_once()
  	set_HALT(true);
  
  	// run ESP to the end of its program, a few instructions at a time
@@ -22,13 +30,14 @@ index dba2468..d36129f 100644
 -		icount = std::max(1, 0xa0 - int(pc));
 -		execute_run();
 -	}
-+	// ShmupX: o resto do programa de uma vez (run_program, o mesmo que o execute_run faria)
-+	if (state != STATE_HALTED)
++	// ShmupX: o resto do programa de uma vez (o mesmo que o execute_run faria): a versão gerada para o
++	// programa conhecido (run_dariusg, es5510_programas.ipp) ou o run_program, para qualquer programa
++	if (state != STATE_HALTED && !run_dariusg())
 +		run_program();
  }
  
  int8_t countLowOnes(int32_t x) {
-@@ -1323,3 +1321,338 @@ int32_t es5510_device::alu_operation(uint8_t op, int32_t a, int32_t b, uint8_t &
+@@ -1323,3 +1323,341 @@ int32_t es5510_device::alu_operation(uint8_t op, int32_t a, int32_t b, uint8_t &
  		return 0;
  	}
  }
@@ -367,19 +376,23 @@ index dba2468..d36129f 100644
 +	k.alu_special = (k.alu_dst & SRC_DST_REG) && k.aReg >= 234 && k.aReg <= 251;
 +	k.alu_idx = (k.alu_dst & SRC_DST_REG) && k.aReg < 0xc0 ? k.aReg : 256;
 +}
++
++// ShmupX: run_program já resolvido para programas conhecidos (gerado por tools/es5510/gerar_programa.py)
++#include "es5510_programas.ipp"
 diff --git a/src/devices/cpu/es5510/es5510.h b/src/devices/cpu/es5510/es5510.h
-index f189fd3..d251f41 100644
+index f189fd3..b9a9e44 100644
 --- a/src/devices/cpu/es5510/es5510.h
 +++ b/src/devices/cpu/es5510/es5510.h
-@@ -113,6 +113,7 @@ public:
+@@ -113,6 +113,8 @@ public:
  	bool get_HALT() { return halt_asserted; }
  
  	void run_once();
 +	void run_program(); // ShmupX
++	bool run_dariusg(); // ShmupX: o programa do Darius Gaiden (es5510_programas.ipp)
  	void list_program(void(p)(const char *, ...));
  
  	// for testing purposes
-@@ -192,6 +193,21 @@ private:
+@@ -192,6 +194,21 @@ private:
  	alu_t alu;
  	mulacc_t mulacc;
  	ram_t ram, ram_p, ram_pp; // ram operations for cycles N, N-1 and N-2

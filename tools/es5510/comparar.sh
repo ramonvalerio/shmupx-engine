@@ -16,8 +16,13 @@ mkdir -p ../novo && cp -r src ../novo/ && cd ../novo
 for p in "$raiz"/patches/0020-*.patch "$raiz"/patches/0021-*.patch; do git apply --whitespace=nowarn "$p"; done
 cd ..
 python "$raiz/tools/es5510/gerar.py" up/src/devices/cpu/es5510/es5510.cpp up/src/devices/cpu/es5510/es5510.h \
-  novo/src/devices/cpu/es5510/es5510.cpp novo/src/devices/cpu/es5510/es5510.h comparar.cpp
+  novo/src/devices/cpu/es5510/es5510.cpp novo/src/devices/cpu/es5510/es5510.h "$raiz/src/emu/es5510_programas.ipp" comparar.cpp
 cp "$raiz/tools/es5510/principal.inc" .
 export PATH="/c/msys64/mingw64/bin:$PATH"
 g++ -std=c++17 -O2 -w -o comparar.exe comparar.cpp
+echo "programas aleatórios (run_program):"
 ./comparar.exe "${1:-400}" "${2:-150}"
+for p in "$raiz"/tools/es5510/programas/*.bin; do
+  echo "programa $(basename "$p" .bin) com estados aleatórios (versão gerada):"
+  PROGRAMA="$(cygpath -w "$p")" ./comparar.exe "${1:-400}" "${2:-150}"
+done

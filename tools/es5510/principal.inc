@@ -28,6 +28,10 @@ static void preparar(es5510_device &e, uint64_t semente, bool pequeno)
 		in |= op << 12;
 		e.instr[pc] = in;
 	}
+	if (const char *prog = getenv("PROGRAMA")) {   // programa real, estado aleatório
+		FILE *f = fopen(prog, "rb"); fread(e.instr.get(), 8, 160, f); fclose(f);
+		// pipeline de entrada também aleatório (ciclos e E/S)
+	}
 	e.icount = 0;
 	e.halt_asserted = true;
 	e.pc = 0;
@@ -53,8 +57,13 @@ static void preparar(es5510_device &e, uint64_t semente, bool pequeno)
 	e.mulacc.cReg = rnd(); e.mulacc.dReg = rnd(); e.mulacc.accumulate = rnd() & 1; e.mulacc.cValue = rnd() & 0xffffff;
 	e.mulacc.dValue = rnd() & 0xffffff; e.mulacc.product = 0; e.mulacc.result = 0; e.mulacc.write_result = rnd() & 1;
 	e.mulacc.src = es5510_device::SRC_DST_REG; e.mulacc.dst = es5510_device::SRC_DST_BOTH;
-	e.ram.address = rnd() & 0xfffff; e.ram.io = false; e.ram.cycle = es5510_device::RAM_CYCLE_READ;
-	e.ram_p = e.ram; e.ram_pp = e.ram;
+	e.ram.address = rnd() & 0xfffff; e.ram.io = rnd() & 1; e.ram.cycle = es5510_device::ram_cycle_t(rnd() % 3);
+	e.ram_p.address = rnd() & 0xfffff; e.ram_p.io = rnd() & 1; e.ram_p.cycle = es5510_device::ram_cycle_t(rnd() % 3);
+	e.ram_pp = e.ram;
+	e.alu.src = (rnd() & 1) ? es5510_device::SRC_DST_REG : es5510_device::SRC_DST_DELAY;
+	e.alu.dst = es5510_device::op_src_dst_t(1 + rnd() % 3);
+	e.mulacc.src = (rnd() & 1) ? es5510_device::SRC_DST_REG : es5510_device::SRC_DST_DELAY;
+	e.mulacc.dst = es5510_device::op_src_dst_t(1 + rnd() % 3);
 	e.host_control = 0;
 	e.memsiz = e.memsiz;
 }
@@ -97,7 +106,7 @@ int main(int argc, char **argv)
 			while (a.state != es5510_device::STATE_HALTED) { a.icount = std::max(1, 0xa0 - int(a.pc)); a.execute_run(); instrucoes++; }
 			// ShmupX
 			b.halt_asserted = false; b.icount = 1; b.execute_run(); b.halt_asserted = true;
-			if (b.state != es5510_device::STATE_HALTED) b.run_program();
+			if (b.state != es5510_device::STATE_HALTED && !b.run_dariusg()) b.run_program();
 			const char *campo = nullptr;
 			if (!iguais(a, b, campo))
 			{
