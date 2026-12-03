@@ -19,6 +19,7 @@
 #include "shmupx_broadcast_io.h"
 #include "shmupx_netplay.h"
 
+#include "dirtc.h"
 #include "emuopts.h"
 #include "fileio.h"
 #include "screen.h"
@@ -244,6 +245,25 @@ void emit_state_crc(running_machine &machine, uint32_t frame)
 }
 
 
+// The calendar of each real-time clock (device_rtc_interface::m_register) is not in MAME's save state
+// and every engine sets it from the PC's clock at boot; the Neo Geo's uPD4990A rebuilds its saved time
+// counter from it every second. The player sends its registers at frame 0 and the viewer takes them,
+// as online co-op does (protected member reached through a derived class).
+struct rtc_access : device_rtc_interface
+{
+	using registers_t = int (device_rtc_interface::*)[RTC_REGISTERS];
+	static registers_t registers() { return &rtc_access::m_register; }
+};
+
+std::vector<device_rtc_interface *> find_rtcs(running_machine &machine)
+{
+	std::vector<device_rtc_interface *> found;
+	for (device_rtc_interface &rtc : rtc_interface_enumerator(machine.root_device()))
+		found.push_back(&rtc);
+	return found;
+}
+
+
 //**************************************************************************
 //  PLAYER
 //**************************************************************************
@@ -256,6 +276,7 @@ struct recorder
 	frame_ring ring;
 	stream_header header;
 	uint32_t frame = 0;                     // emulation thread only
+	std::vector<device_rtc_interface *> rtcs;
 
 	std::string start_state_path;           // written before `armed` is released
 	std::atomic<bool> armed{ false };
@@ -373,6 +394,9 @@ void recorder_start(running_machine &machine, const std::string &folder)
 	r->header.port_count = uint16_t(r->ports.size());
 	r->header.frame_attoseconds = frame_attoseconds(machine);
 	r->header.game = machine.system().name;
+	r->rtcs = find_rtcs(machine);
+	r->rtcs.resize(std::min<size_t>(r->rtcs.size(), 255));
+	r->header.rtc_registers.resize(r->rtcs.size() * RTC_REGISTERS);
 	r->writer = std::thread(writer_main, r.get());
 	g_recorder = std::move(r);
 }
@@ -381,6 +405,10 @@ void recorder_armed(const std::string &path)
 {
 	recorder &r = *g_recorder;
 	r.start_state_path = path;
+	// once, at the start state load: into space reserved at start, read by the writer after `armed`
+	for (size_t i = 0; i < r.rtcs.size(); i++)
+		for (size_t k = 0; k < RTC_REGISTERS; k++)
+			r.header.rtc_registers[i * RTC_REGISTERS + k] = int32_t((r.rtcs[i]->*rtc_access::registers())[k]);
 	r.frame = 0;
 	g_score = 0;
 	r.armed.store(true, std::memory_order_release);
@@ -415,6 +443,7 @@ struct spectator
 	bool header_ok = false;
 
 	std::vector<ioport_port *> ports;
+	std::vector<device_rtc_interface *> rtcs;
 	std::unordered_map<const ioport_port *, size_t> port_index;
 	std::vector<uint32_t> values;           // (defvalue, digital) per port for the next latch
 	std::deque<record> pending;             // PORTS and SCORE records not applied yet
@@ -652,6 +681,7 @@ void spectator_start(running_machine &machine, const std::string &folder)
 		s->ports.push_back(port.second.get());
 	}
 	s->values.assign(s->ports.size() * 2, 0);
+	s->rtcs = find_rtcs(machine);
 	s->mine.engine_build = engine_build();
 	s->mine.rom_hash = rom_hash(machine);
 	s->mine.options_hash = options_hash(machine);
@@ -692,6 +722,11 @@ void spectator_armed(const std::string &path)
 		return spectator_fail("start_state_mismatch");
 	if (t.options_hash != m.options_hash || t.port_count != m.port_count || t.frame_attoseconds != m.frame_attoseconds)
 		return spectator_fail("options_mismatch");
+	if (t.rtc_registers.size() != std::min<size_t>(s.rtcs.size(), 255) * RTC_REGISTERS)
+		return spectator_fail("options_mismatch");
+	for (size_t i = 0; i < t.rtc_registers.size() / RTC_REGISTERS; i++)
+		for (size_t k = 0; k < RTC_REGISTERS; k++)
+			(s.rtcs[i]->*rtc_access::registers())[k] = int(t.rtc_registers[i * RTC_REGISTERS + k]);
 	s.next = 0;
 	s.prepared = false;
 	g_score = 0;

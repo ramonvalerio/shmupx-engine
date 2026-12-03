@@ -141,7 +141,9 @@ class Guard:
         args = [str(self.exe), game, "-rompath", self.roms, "-shmupx_broadcast_in", str(d / "in"),
                 "-cfg_directory", str(d / "cfg"), "-nvram_directory", str(d / "nvram"),
                 "-skip_gameinfo", "-video", "none", "-sound", "none", "-window"]
-        env = dict(os.environ, SHMUPX_BROADCAST_STATE_CRC="600", SHMUPX_BROADCAST_EXIT_AT_END="1")
+        (d / "dump").mkdir()
+        env = dict(os.environ, SHMUPX_BROADCAST_STATE_CRC="600", SHMUPX_BROADCAST_EXIT_AT_END="1",
+                   SHMUPX_BROADCAST_STATE_DUMP=str(d / "dump"))
         log = d / "engine.log"
         start = time.monotonic()
         proc = subprocess.Popen(args, cwd=self.engine_dir, env=env, stdout=open(log, "w"), stderr=subprocess.STDOUT)
@@ -213,7 +215,11 @@ class Guard:
     # ------------------------------------------------------------------ replay, late join, desync
 
     def replay(self, game: str) -> dict:
-        proc, result, d = self.player(game, "source", True, {"SHMUPX_BROADCAST_STATE_CRC": "600"})
+        source_dump = self.work / game / "source_dump"
+        shutil.rmtree(source_dump, ignore_errors=True)
+        source_dump.mkdir(parents=True)
+        proc, result, d = self.player(game, "source", True, {"SHMUPX_BROADCAST_STATE_CRC": "600",
+                                                              "SHMUPX_BROADCAST_STATE_DUMP": str(source_dump)})
         player = self.finish(proc, result)
         source = d / "out" / "stream.bin"
         if not source.exists():
@@ -226,7 +232,7 @@ class Guard:
                      "bytes_per_frame": round(len(data) / max(player_frames, 1), 2), "final_score": scores[-1] if scores else 0}
         player_crcs = {e["frame"]: e["crc"] for e in player.events if e.get("event") == "state_crc"}
 
-        def check_viewer(label: str, viewer: RunResult) -> None:
+        def check_viewer(label: str, viewer: RunResult, viewer_dir: Path) -> None:
             crcs = {e["frame"]: e["crc"] for e in viewer.events if e.get("event") == "state_crc"}
             errors = [e for e in viewer.events if e.get("event") in ("error", "desync")]
             ended = [e for e in viewer.events if e.get("event") == "ended"]
@@ -238,21 +244,24 @@ class Guard:
             if errors:
                 self.fail(game, f"{label}: viewer reported {errors[0]}")
             if mismatched:
-                self.fail(game, f"{label}: machine state differs from the player's at frame {mismatched[0]}")
+                diff = subprocess.run([sys.executable, str(HERE / "state_diff.py"), str(source_dump), str(viewer_dir / "dump"),
+                                       "--frames", str(mismatched[0])], capture_output=True, text=True).stdout.strip()
+                out[label]["first_difference"] = diff
+                self.fail(game, f"{label}: machine state differs from the player's at frame {mismatched[0]}: {diff}")
             if not ended or str(ended[0].get("score")) != str(ended[0].get("player_score")):
                 self.fail(game, f"{label}: viewer did not reach the player's final score ({ended})")
             if len(common) < max(1, len(player_crcs) // 2):
                 self.fail(game, f"{label}: only {len(common)} state checks of {len(player_crcs)}")
             print(f"  {label}: {out[label]}", flush=True)
 
-        viewer, _ = self.viewer(game, "viewer_from_start", ["--all"], source)
-        check_viewer("viewer_from_start", viewer)
+        viewer, viewer_dir = self.viewer(game, "viewer_from_start", ["--all"], source)
+        check_viewer("viewer_from_start", viewer, viewer_dir)
 
         if self.late_seconds > 0:
             fps = 1e18 / header.frame_attoseconds
             join_at = max(0.0, player_frames / fps - self.late_seconds)
-            late, _ = self.viewer(game, "viewer_late_join", ["--join-at", f"{join_at:.1f}", "--segment", "2", "--latency", "3"], source)
-            check_viewer("viewer_late_join", late)
+            late, late_dir = self.viewer(game, "viewer_late_join", ["--join-at", f"{join_at:.1f}", "--segment", "2", "--latency", "3"], source)
+            check_viewer("viewer_late_join", late, late_dir)
             caught = [e for e in late.events if e.get("event") in ("catching_up", "live")]
             out["viewer_late_join"]["pacing"] = [(e["event"], e.get("frame")) for e in caught]
 

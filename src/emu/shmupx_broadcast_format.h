@@ -65,7 +65,12 @@ struct stream_header
 	uint16_t port_count = 0;
 	uint64_t frame_attoseconds = 0; // primary screen frame period
 	std::string game;
+	// calendar registers of each real-time clock at frame 0: MAME keeps them out of the save state and
+	// sets them from the PC's clock at boot, so the viewer takes the player's
+	std::vector<int32_t> rtc_registers;     // RTC_REGISTERS per clock
 };
+
+constexpr size_t RTC_REGISTERS = 7;
 
 inline void put_u16(std::vector<uint8_t> &out, uint16_t v) { out.push_back(uint8_t(v)); out.push_back(uint8_t(v >> 8)); }
 inline void put_u32(std::vector<uint8_t> &out, uint32_t v) { put_u16(out, uint16_t(v)); put_u16(out, uint16_t(v >> 16)); }
@@ -80,7 +85,7 @@ inline void encode_header(const stream_header &h, std::vector<uint8_t> &out)
 	size_t const start = out.size();
 	out.insert(out.end(), STREAM_MAGIC, STREAM_MAGIC + 4);
 	put_u16(out, h.protocol);
-	put_u16(out, uint16_t(FIXED_HEADER_BYTES + 1 + name));
+	put_u16(out, 0);    // header size, filled in below
 	put_u64(out, h.engine_build);
 	put_u32(out, h.rom_hash);
 	put_u32(out, h.start_state_hash);
@@ -91,6 +96,13 @@ inline void encode_header(const stream_header &h, std::vector<uint8_t> &out)
 	out.resize(start + FIXED_HEADER_BYTES, 0);
 	out.push_back(uint8_t(name));
 	out.insert(out.end(), h.game.begin(), h.game.begin() + name);
+	size_t const clocks = std::min<size_t>(h.rtc_registers.size() / RTC_REGISTERS, 255);
+	out.push_back(uint8_t(clocks));
+	for (size_t i = 0; i < clocks * RTC_REGISTERS; i++)
+		put_u32(out, uint32_t(h.rtc_registers[i]));
+	size_t const total = out.size() - start;
+	out[start + 6] = uint8_t(total);
+	out[start + 7] = uint8_t(total >> 8);
 }
 
 enum class parse_result { NEED_MORE, OK, BAD };
@@ -115,9 +127,16 @@ inline parse_result decode_header(const uint8_t *data, size_t size, stream_heade
 	h.port_count = get_u16(data + 28);
 	h.frame_attoseconds = get_u64(data + 32);
 	size_t const name = data[FIXED_HEADER_BYTES];
-	if (FIXED_HEADER_BYTES + 1 + name != total)
+	size_t const clocks_at = FIXED_HEADER_BYTES + 1 + name;
+	if (clocks_at + 1 > total)
+		return parse_result::BAD;
+	size_t const clocks = data[clocks_at];
+	if (clocks_at + 1 + clocks * RTC_REGISTERS * 4 != total)
 		return parse_result::BAD;
 	h.game.assign(reinterpret_cast<const char *>(data + FIXED_HEADER_BYTES + 1), name);
+	h.rtc_registers.resize(clocks * RTC_REGISTERS);
+	for (size_t i = 0; i < h.rtc_registers.size(); i++)
+		h.rtc_registers[i] = int32_t(get_u32(data + clocks_at + 1 + i * 4));
 	used = total;
 	return parse_result::OK;
 }

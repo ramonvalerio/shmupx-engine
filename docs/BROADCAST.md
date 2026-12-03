@@ -52,7 +52,7 @@ Little-endian. One file per match, append only.
 |---|---|---|
 | 0 | 4 | magic `SXBR` |
 | 4 | 2 | protocol version (1) |
-| 6 | 2 | header size (64 + 1 + name length) |
+| 6 | 2 | header size (64 + 1 + name length + 1 + 28 × clocks) |
 | 8 | 8 | engine build id: FNV-1a of `SHMUPX_ENGINE_BUILD_ID` (the build workflow hashes `upstream.env`, `src`, `patches`, `plugins`, `states`) |
 | 16 | 4 | ROM hash: CRC-32 over every ROM region (name, then the CRC of its data), by region name |
 | 20 | 4 | start state hash: CRC-32 of the start state file the match loaded |
@@ -62,6 +62,13 @@ Little-endian. One file per match, append only.
 | 32 | 8 | frame period of the primary screen, attoseconds |
 | 40 | 24 | reserved (0) |
 | 64 | 1 + n | game (system) name |
+| 65 + n | 1 + 28 × c | real-time clock count, then the 7 calendar registers (`i32`) of each clock at frame 0 |
+
+MAME keeps the calendar of a real-time clock (`device_rtc_interface`) out of the save state and every
+engine sets it from the PC's clock at boot; the Neo Geo's uPD4990A rebuilds its saved time counter from it
+every second, so two engines loading the same start state drift apart after one second of emulated time.
+The player copies the registers once, when the start state loads (never per frame); the viewer writes them
+into its own clocks right after checking the header, before frame 0. Online co-op does the same.
 
 A viewer whose build, ROMs, start state, options, port count or frame period differ stops with
 `version_mismatch`, `rom_mismatch`, `start_state_mismatch`, `options_mismatch` or `game_mismatch`; the

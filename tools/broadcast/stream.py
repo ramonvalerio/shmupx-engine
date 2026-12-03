@@ -14,6 +14,7 @@ from pathlib import Path
 
 MAGIC = b"SXBR"
 FIXED_HEADER_BYTES = 64
+RTC_REGISTERS = 7
 RECORD_PORTS, RECORD_SCORE, RECORD_SYNC, RECORD_END = 1, 2, 3, 4
 END_REASONS = {0: "game_closed", 1: "ring_overflow", 2: "write_failed"}
 
@@ -28,6 +29,7 @@ class Header:
     port_count: int
     frame_attoseconds: int
     game: str
+    rtc_registers: list[int]
     raw: bytes
 
 
@@ -50,8 +52,11 @@ def parse_header(data: bytes) -> Header:
     (frame_attoseconds,) = struct.unpack_from("<Q", data, 32)
     name_length = data[FIXED_HEADER_BYTES]
     game = data[FIXED_HEADER_BYTES + 1 : FIXED_HEADER_BYTES + 1 + name_length].decode("ascii")
+    clocks_at = FIXED_HEADER_BYTES + 1 + name_length
+    clocks = data[clocks_at]
+    rtc_registers = list(struct.unpack_from(f"<{clocks * RTC_REGISTERS}i", data, clocks_at + 1))
     return Header(protocol, engine_build, rom_hash, start_state_hash, options_hash, port_count,
-                  frame_attoseconds, game, data[:total])
+                  frame_attoseconds, game, rtc_registers, data[:total])
 
 
 def parse_records(data: bytes, start: int, port_count: int) -> list[Record]:
@@ -160,6 +165,8 @@ def command_info(args: argparse.Namespace) -> int:
     print(f"game {header.game}, protocol {header.protocol}, build {header.engine_build:016x}")
     print(f"rom {header.rom_hash:08x}, start state {header.start_state_hash:08x}, options {header.options_hash:08x}, "
           f"{header.port_count} ports, {fps:.4f} Hz")
+    for i in range(0, len(header.rtc_registers), RTC_REGISTERS):
+        print(f"real-time clock {i // RTC_REGISTERS}: registers {header.rtc_registers[i:i + RTC_REGISTERS]}")
     print(f"{frames} frames ({frames / fps:.1f} s), {len(data)} bytes ({len(data) / max(frames, 1):.2f} bytes per frame)")
     print(f"records: {sum(r.type == RECORD_PORTS for r in records)} ports, {len(scores)} score, "
           f"{sum(r.type == RECORD_SYNC for r in records)} sync")

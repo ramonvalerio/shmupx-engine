@@ -39,6 +39,7 @@ stream_header sample_header()
 	h.port_count = 7;
 	h.frame_attoseconds = 16'666'666'666'666'667ull;
 	h.game = "dariusg";
+	h.rtc_registers = { 15, 30, 12, 3, 4, 2, 26 };
 	return h;
 }
 
@@ -47,7 +48,7 @@ void test_header()
 	stream_header const h = sample_header();
 	std::vector<uint8_t> bytes;
 	encode_header(h, bytes);
-	check(bytes.size() == FIXED_HEADER_BYTES + 1 + h.game.size(), "header size");
+	check(bytes.size() == FIXED_HEADER_BYTES + 1 + h.game.size() + 1 + RTC_REGISTERS * 4, "header size");
 	for (size_t cut = 0; cut < bytes.size(); cut++)
 	{
 		stream_header out;
@@ -60,7 +61,7 @@ void test_header()
 	check(used == bytes.size(), "header used");
 	check(out.engine_build == h.engine_build && out.rom_hash == h.rom_hash && out.start_state_hash == h.start_state_hash
 			&& out.options_hash == h.options_hash && out.port_count == h.port_count && out.frame_attoseconds == h.frame_attoseconds
-			&& out.game == h.game && out.protocol == PROTOCOL_VERSION, "header round trip");
+			&& out.game == h.game && out.protocol == PROTOCOL_VERSION && out.rtc_registers == h.rtc_registers, "header round trip");
 	bytes[0] = 'X';
 	check(decode_header(bytes.data(), bytes.size(), out, used) == parse_result::BAD, "bad magic");
 }
@@ -206,7 +207,9 @@ void test_stream()
 
 	// a corrupted record type is rejected
 	auto broken = bytes;
-	broken[FIXED_HEADER_BYTES + 1 + sample_header().game.size()] = 0x7f;
+	std::vector<uint8_t> header_bytes;
+	encode_header(sample_header(), header_bytes);
+	broken[header_bytes.size()] = 0x7f;
 	check(!replay(broken, ports, frames, broken.size()), "bad record rejected");
 }
 
