@@ -70,6 +70,7 @@ constexpr uint32_t CATCH_UP_PRESENT_EVERY = 8;
 
 int64_t g_score = 0;
 uint32_t g_state_crc_every = 0;     // test only (SHMUPX_BROADCAST_STATE_CRC): CRC of the machine state every N frames
+std::string g_state_dump_dir;       // test only (SHMUPX_BROADCAST_STATE_DUMP): raw state and item index at each CRC frame
 bool g_exit_at_end = false;         // test only (SHMUPX_BROADCAST_EXIT_AT_END): the viewer quits when the match ends
 
 
@@ -216,6 +217,29 @@ void emit_state_crc(running_machine &machine, uint32_t frame)
 	std::vector<uint8_t> state(total);
 	if (machine.save().write_buffer(state.data(), state.size()) != STATERR_NONE)
 		return;
+	if (!g_state_dump_dir.empty())
+	{
+		std::string const base = g_state_dump_dir + "/";
+		if (std::FILE *out = io::open_shared(base + std::to_string(frame) + ".bin", true))
+		{
+			std::fwrite(state.data(), 1, state.size(), out);
+			std::fclose(out);
+		}
+		if (std::FILE *items = (frame == 0) ? io::open_shared(base + "items.txt", true) : nullptr)
+		{
+			size_t pos = 32;
+			for (int i = 0; i < machine.save().registration_count(); i++)
+			{
+				void *item_base;
+				u32 valsize, valcount, blockcount, stride;
+				const char *name = machine.save().indexed_item(i, item_base, valsize, valcount, blockcount, stride);
+				size_t const size = size_t(valsize) * valcount * blockcount;
+				std::fprintf(items, "%zx %zu %s\n", pos, size, name ? name : "?");
+				pos += size;
+			}
+			std::fclose(items);
+		}
+	}
 	emit("\"event\":\"state_crc\",\"frame\":%u,\"crc\":\"%08x\"", frame, crc_of(uint32_t(crc32(0L, Z_NULL, 0)), state.data(), state.size()));
 }
 
@@ -705,6 +729,8 @@ void start(running_machine &machine)
 	char const *const every = std::getenv("SHMUPX_BROADCAST_STATE_CRC");
 	g_state_crc_every = every ? uint32_t(std::max(0, std::atoi(every))) : 0;
 	g_exit_at_end = std::getenv("SHMUPX_BROADCAST_EXIT_AT_END") != nullptr;
+	char const *const dump = std::getenv("SHMUPX_BROADCAST_STATE_DUMP");
+	g_state_dump_dir = dump ? dump : "";
 
 	emu_options const &options = machine.options();
 	std::string const out = options.value(OPTION_SHMUPX_BROADCAST_OUT);
