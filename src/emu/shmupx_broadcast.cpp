@@ -70,6 +70,7 @@ constexpr uint32_t CATCH_UP_PRESENT_EVERY = 8;
 
 int64_t g_score = 0;
 uint32_t g_state_crc_every = 0;     // test only (SHMUPX_BROADCAST_STATE_CRC): CRC of the machine state every N frames
+bool g_exit_at_end = false;         // test only (SHMUPX_BROADCAST_EXIT_AT_END): the viewer quits when the match ends
 
 
 //**************************************************************************
@@ -579,8 +580,10 @@ void spectator_prepare(bool pump)
 	if (s.end >= 0 && int64_t(s.next) >= s.end)
 	{
 		spectator_on_end();
+		if (g_exit_at_end)
+			s.machine->schedule_exit();
 		// the picture stays on the last frame until the window closes
-		if (pump)
+		else if (pump)
 			spectator_wait([] { return false; }, nullptr, true);
 		return;
 	}
@@ -701,6 +704,7 @@ void start(running_machine &machine)
 	g_spectator.reset();
 	char const *const every = std::getenv("SHMUPX_BROADCAST_STATE_CRC");
 	g_state_crc_every = every ? uint32_t(std::max(0, std::atoi(every))) : 0;
+	g_exit_at_end = std::getenv("SHMUPX_BROADCAST_EXIT_AT_END") != nullptr;
 
 	emu_options const &options = machine.options();
 	std::string const out = options.value(OPTION_SHMUPX_BROADCAST_OUT);

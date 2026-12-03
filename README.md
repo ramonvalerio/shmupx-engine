@@ -27,8 +27,8 @@ O motor não traz nenhum ROM: o jogador usa os dele.
 | `states/` | Estados iniciais da partida ranked (`<jogo>/shmupx_ranked.sta`) |
 | `bgfx/` | Filtro de scanlines |
 | `resources/` | Ícone do executável |
-| `docs/` | Ranked, dupla online e independência do Client |
-| `tools/` | Ferramentas para achar os endereços dos mapas e certificar jogos na dupla online |
+| `docs/` | Ranked, dupla online, transmissão da partida (`BROADCAST.md`) e independência do Client |
+| `tools/` | Ferramentas para achar os endereços dos mapas, certificar jogos na dupla online e testar a transmissão (`tools/broadcast`) |
 | `.github/workflows/build-windows.yml` | Build no GitHub Actions |
 
 ## Licença
