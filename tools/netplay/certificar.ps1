@@ -64,9 +64,10 @@ $falhou = $false
 foreach ($lado in "host", "guest") {
     $eventos = Read-Eventos "$trabalho\$lado\saida.log"
     $resumo = $eventos | Where-Object { $_.event -eq "summary" } | Select-Object -Last 1
-    $fim = $eventos | Where-Object { $_.event -eq "ended" } | Select-Object -Last 1
+    $fim = $eventos | Where-Object { $_.event -in "ended", "partner_gone" } | Select-Object -Last 1
     Write-Host "$lado`:" ($resumo | ConvertTo-Json -Compress) "fim:" $fim.reason
     # fim normal: o -str deste lado ou o aviso (BYE) do outro, que chegou ao fim um instante antes
+    # (partner_gone: este lado segue sozinho até o próprio -str)
     if (-not $resumo -or $resumo.desyncs -ne 0 -or $fim.reason -notin @("local_exit", "partner_left")) { $falhou = $true }
     # fluidez: rollback mais longo que um quadro é engasgo. Um ou outro isolado (o sistema operacional
     # também pausa o processo) não reprova; reprova se passar de 1% dos rollbacks ou se o percentil 95
