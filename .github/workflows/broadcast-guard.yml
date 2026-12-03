@@ -1,0 +1,137 @@
+# Match broadcast guard (docs/BROADCAST.md): broadcasting must not change the player's game. Builds the
+# pull request's engine, then for each game runs the same scripted ranked with and without
+# -shmupx_broadcast_out and fails if the save states differ (every 600 frames) or frame times get worse
+# beyond noise; also checks that viewers replay the match exactly and that an altered stream is caught.
+name: broadcast-guard
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "patches/**"
+      - "plugins/**"
+      - "states/**"
+      - "upstream.env"
+      - "tools/broadcast/**"
+      - ".github/workflows/broadcast-guard.yml"
+      - ".github/workflows/build-windows.yml"
+  workflow_dispatch:
+    inputs:
+      games:
+        description: "ROMs separated by spaces (Taito F3, PGM and a lighter board)"
+        default: "dariusg ket sonicwi2"
+      frames:
+        description: "Frames per scripted run (36000 = 10 minutes)"
+        default: "36000"
+      perf_pairs:
+        description: "Pacing runs of each kind (with and without broadcast)"
+        default: "3"
+      engine_run:
+        description: "build-windows run id with the engine to test (empty = build this ref)"
+        default: ""
+
+permissions:
+  contents: write   # required by the reusable build workflow; it publishes only on a push to main
+  actions: read
+
+concurrency:
+  group: broadcast-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Format and ring tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -pthread -I src/emu tools/broadcast/format_test.cpp -o format_test
+          ./format_test
+
+  build:
+    if: ${{ !inputs.engine_run }}
+    uses: ./.github/workflows/build-windows.yml
+
+  games:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.l.outputs.list }}
+    steps:
+      - id: l
+        env:
+          GAMES: ${{ inputs.games || 'dariusg ket sonicwi2' }}
+        run: echo "list=$(echo $GAMES | jq -Rc 'split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+
+  guard:
+    needs: [format, build, games]
+    if: ${{ always() && needs.format.result == 'success' && needs.games.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: windows-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        game: ${{ fromJson(needs.games.outputs.list) }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Engine (this run's build or a given build-windows run)
+        if: ${{ !inputs.engine_run }}
+        uses: actions/download-artifact@v4
+        with:
+          name: shmupx-engine-windows
+          path: engine
+
+      - name: Engine (given run)
+        if: ${{ inputs.engine_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download ${{ inputs.engine_run }} -R $env:GITHUB_REPOSITORY -n shmupx-engine-windows -D engine
+
+      - name: Machine
+        run: |
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          "logical cores: $([Environment]::ProcessorCount)"
+
+      - name: ROMs (Client catalog)
+        run: |
+          $catalog = Invoke-RestMethod https://shmupx.com/api/client/roms
+          $byRom = @{}
+          foreach ($p in $catalog.PSObject.Properties) { $byRom[[IO.Path]::GetFileNameWithoutExtension($p.Value.download)] = $p.Value }
+          $game = $byRom['${{ matrix.game }}']
+          if (-not $game) { throw "${{ matrix.game }} is not in the catalog" }
+          New-Item -ItemType Directory roms | Out-Null
+          $urls = @($game.download) + @($game.require | Where-Object { $_ } | ForEach-Object { $catalog.$_.download })
+          foreach ($u in $urls) { Invoke-WebRequest $u -OutFile (Join-Path roms ([IO.Path]::GetFileName($u))) }
+          Get-ChildItem roms | Format-Table Name, Length
+
+      - name: Guard
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          python tools/broadcast/guard.py --engine engine --roms roms --work "$env:RUNNER_TEMP\guard" `
+            --games ${{ matrix.game }} --frames ${{ inputs.frames || '36000' }} `
+            --perf-pairs ${{ inputs.perf_pairs || '3' }} --late-seconds 60 *>&1 |
+            Tee-Object -FilePath "$env:RUNNER_TEMP\guard.txt"
+          exit $LASTEXITCODE
+
+      - name: Summary
+        if: always()
+        run: |
+          "### ${{ matrix.game }}" >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          Get-Content "$env:RUNNER_TEMP\guard.txt" -ErrorAction SilentlyContinue >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: broadcast-guard-${{ matrix.game }}
+          path: |
+            ${{ runner.temp }}/guard.txt
+            ${{ runner.temp }}/guard/guard.json
+            ${{ runner.temp }}/guard/**/*.log
+            ${{ runner.temp }}/guard/**/times.txt

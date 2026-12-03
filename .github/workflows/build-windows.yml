@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # broadcast-guard.yml builds the pull request's engine with this workflow before testing it
+  workflow_call:
 
 permissions:
   contents: write
@@ -65,6 +67,13 @@ jobs:
             echo "patch: $p"
             git -C mame apply --whitespace=nowarn "../$p"
           done
+          # Match broadcast build id: a player and a viewer replay the same match only on the same
+          # emulation. Hash everything that changes emulation or the score the plugin reports (not docs,
+          # tools or workflows), so a docs-only build stays compatible with the previous one.
+          build_id=$(cd engine && git ls-files -z upstream.env src patches plugins states | sort -z \
+            | xargs -0 sha256sum | sha256sum | cut -c1-16)
+          echo "broadcast build id: $build_id"
+          printf '#define SHMUPX_ENGINE_BUILD_ID "%s"\n' "$build_id" > mame/src/emu/shmupx_build_id.h
 
       # Cache de compilação (ccache) entre builds: só o que mudou (patches, drivers) é recompilado.
       # Sem cabeçalho pré-compilado (PRECOMPILE=0), que o ccache não aproveita.
@@ -106,6 +115,22 @@ jobs:
           grep -E '^shmupx_ranked' <<< "$config"
           grep -E '^shmupx_netplay ' <<< "$config"
           grep -E '^shmupx_synctest ' <<< "$config"
+          grep -E '^shmupx_broadcast_out ' <<< "$config"
+          grep -E '^shmupx_broadcast_in ' <<< "$config"
+
+      # The installed ShmupX Client 0.1.36 turns its old broadcast on when the engine executable contains
+      # these option names (it searches the raw bytes). This engine must never match, or that Client would
+      # drive it with the old options and the old relay.
+      - name: No legacy broadcast option names
+        working-directory: mame
+        run: |
+          for name in shmupx_cast_out shmupx_cast_in; do
+            if grep -a -q "$name" mameshmupx.exe; then
+              echo "::error::mameshmupx.exe contains '$name'"
+              exit 1
+            fi
+          done
+          echo "ok: no legacy broadcast option names"
 
       - name: Pacote
         run: |

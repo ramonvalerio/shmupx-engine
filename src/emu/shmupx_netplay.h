@@ -59,6 +59,8 @@ private:
 void frame_done();
 // tempo esperado de propósito pela sincronia (ticks do OSD) que o throttle não deve compensar
 int64_t take_forgiven_ticks();
+// time another ShmupX mode waited on purpose (the match broadcast viewer buffering), not to be made up by the throttle
+void forgive_ticks(int64_t ticks);
 
 // os controles dos dois jogadores vêm da dupla: true = a dupla decide o campo (estado em state)
 bool field_state(const ioport_field &field, bool &state);

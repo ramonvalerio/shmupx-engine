@@ -76,7 +76,11 @@ function shmupx.set_folder(path)
 	shmupx.path = path
 end
 
+-- Watching a broadcast match (-shmupx_broadcast_in): nothing is reported, since it is not the viewer's run.
+local silent = false
+
 local function emit(fields)
+	if silent then return end
 	local parts = {}
 	for _, kv in ipairs(fields) do
 		local k, v = kv[1], kv[2]
@@ -340,6 +344,9 @@ function shmupx.startplugin()
 	end
 
 	local function send_field(name, v, label)
+		-- The match broadcast compares this score between the player and each viewer at the same frame
+		-- (desync check); on the player it is one stored number.
+		if name == 'score' and emu.shmupx_broadcast_score then emu.shmupx_broadcast_score(v) end
 		emit({ { 'ev', 'field' }, { 'name', name }, { 'value', v }, { 'label', label }, { 'frame', frame } })
 	end
 
@@ -405,6 +412,8 @@ function shmupx.startplugin()
 		local map = load_map(rom)
 		use_map(map)
 		is_ranked = ranked()
+		local watching = manager.options.entries['shmupx_broadcast_in']
+		silent = watching ~= nil and watching:value() ~= ''
 		-- Depois de saber se a partida é ranked: as imagens do cartão só carregam no ranked ou no Caravan.
 		if caravana then caravana.reset() end
 		local state_file = io.open('states/' .. rom .. '/shmupx_ranked.sta', 'rb')
