@@ -17,7 +17,7 @@ player's engine ──ring──▶ writer thread ──▶ stream.bin ──▶
 - Every ranked match starts from the fixed state `states/<game>/shmupx_ranked.sta` shipped with the
   engine. **Frame 0** is the first input latch after that state loads, on the player and on the viewer.
 - Player (`-shmupx_broadcast_out <dir>`): at every latch the emulation thread copies each input port's
-  `defvalue` and `digital` (the same values MAME's `-record` saves) and the last score the plugin reported
+  `defvalue` and `digital` and each analog field's state (the same values MAME's `-record` saves) and the last score the plugin reported
   into a pre-allocated single-producer/single-consumer ring. That is all the emulation thread does: no
   allocation, lock, system call, file or network I/O, compression, logging or save state. A thread at the
   lowest priority drains the ring every 100 ms into `<dir>/stream.bin`. No keyframes are ever taken.
@@ -36,7 +36,6 @@ player's engine ──ring──▶ writer thread ──▶ stream.bin ──▶
 | Disk full / write error | writer stops; one `stopped` line (`write_failed`); match goes on |
 | Writer stalled ~136 s (ring of 8192 frames full) | the next frame is not recorded, broadcast ends (`ring_overflow`), emulation never waits |
 | Start state unreadable, folder cannot be created | `stopped` (`start_state_unreadable`, `open_failed`) |
-| Game with analog inputs | broadcast off from the start (`analog_inputs`): analog values are read when the game reads the port, not at the latch |
 | Online co-op or SyncTest | broadcast off (`netplay`) |
 | Network down, relay down, kill switch | the Client stops uploading; the engine keeps a small local file (~0.5 KB/s at most) |
 
@@ -57,7 +56,7 @@ Little-endian. One file per match, append only.
 | 16 | 4 | ROM hash: CRC-32 over every ROM region (name, then the CRC of its data), by region name |
 | 20 | 4 | start state hash: CRC-32 of the start state file the match loaded |
 | 24 | 4 | options hash: CRC-32 of the system name, `bios`, `ramsize` and every slot option |
-| 28 | 2 | input port count (ports in MAME's tag order) |
+| 28 | 2 | input channel count (see below) |
 | 30 | 2 | reserved (0) |
 | 32 | 8 | frame period of the primary screen, attoseconds |
 | 40 | 24 | reserved (0) |
@@ -74,13 +73,22 @@ A viewer whose build, ROMs, start state, options, port count or frame period dif
 `version_mismatch`, `rom_mismatch`, `start_state_mismatch`, `options_mismatch` or `game_mismatch`; the
 Client tells the player in plain words to update (or that the match cannot be watched).
 
+### Input channels
+
+A channel is two `u32` words. First one channel per input port, in MAME's tag order: `defvalue` and
+`digital` of `ioport_port_live`. Then two channels per analog field, ports in the same order and fields
+in each port's order: accumulated and previous value, then sensitivity and reverse flag. These are the
+values MAME's own `-record` keeps (`ioport_manager::record_port`), copied at the same point of the frame;
+the viewer writes them where `-playback` would (`analog_field` befriends `shmupx_analog_access`). At most
+255 channels; a machine with more is not broadcast (`too_many_ports`).
+
 ### Records
 
 Each starts with a type byte and a `u32` frame.
 
 | Type | Body | Meaning |
 |---|---|---|
-| 1 `PORTS` | `u8 n`, n × (`u8 port`, `u32 defvalue`, `u32 digital`) | ports that changed at this frame's latch (all of them at frame 0). A frame without changes has no record |
+| 1 `PORTS` | `u8 n`, n × (`u8 channel`, `u32`, `u32`) | channels that changed at this frame's latch (all of them at frame 0). A frame without changes has no record |
 | 2 `SCORE` | `i64 score` | the score the plugin reported last before this frame's latch, when it changes (and at frame 0) |
 | 3 `SYNC` | — | every frame below this number is complete: a viewer may play frames `< frame` |
 | 4 `END` | `u8 reason` | the player's broadcast ended after `frame` frames: 0 game closed, 1 ring overflow, 2 write failed |

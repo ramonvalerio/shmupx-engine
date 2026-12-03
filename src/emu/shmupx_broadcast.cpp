@@ -47,6 +47,28 @@
 #include "shmupx_build_id.h"    // written by the build workflow: hash of everything that changes emulation
 #endif
 #endif
+
+// Analog inputs, as MAME's own input recording keeps them (ioport_manager::record_port): accumulated and
+// previous value, sensitivity and reverse flag, in two channels of two words. analog_field names this
+// struct a friend (patch 0027).
+struct shmupx_analog_access
+{
+	static void read(const analog_field &a, uint32_t *out)
+	{
+		out[0] = uint32_t(a.m_accum);
+		out[1] = uint32_t(a.m_previous);
+		out[2] = uint32_t(a.m_sensitivity);
+		out[3] = a.m_reverse ? 1 : 0;
+	}
+	static void write(analog_field &a, const uint32_t *in)
+	{
+		a.m_accum = s32(in[0]);
+		a.m_previous = s32(in[1]);
+		a.m_sensitivity = s32(in[2]);
+		a.m_reverse = in[3] != 0;
+	}
+};
+
 #ifndef SHMUPX_ENGINE_BUILD_ID
 #define SHMUPX_ENGINE_BUILD_ID "dev " __DATE__ " " __TIME__
 #endif
@@ -196,14 +218,6 @@ uint64_t frame_attoseconds(running_machine &machine)
 
 // analog fields are read from the local device when the game reads the port, not at the latch, so
 // replaying latched values cannot reproduce them
-bool has_analog_fields(running_machine &machine)
-{
-	for (auto &port : machine.ioport().ports())
-		if (!port.second->live().analoglist.empty())
-			return true;
-	return false;
-}
-
 // test only: CRC of the whole machine state at a frame, to compare player and viewer
 void emit_state_crc(running_machine &machine, uint32_t frame)
 {
@@ -273,6 +287,7 @@ struct recorder
 	running_machine *machine = nullptr;
 	std::string stream_path;
 	std::vector<ioport_port *> ports;
+	std::vector<analog_field *> analogs;    // after the ports, ANALOG_CHANNELS channels each
 	frame_ring ring;
 	stream_header header;
 	uint32_t frame = 0;                     // emulation thread only
@@ -327,10 +342,10 @@ void writer_main(recorder *r)
 		return;
 	}
 	out.clear();
-	emit("\"event\":\"recording\",\"game\":\"%s\",\"ports\":%u,\"path\":\"%s\"", r->header.game.c_str(), unsigned(r->ports.size()), json_text(r->stream_path).c_str());
+	emit("\"event\":\"recording\",\"game\":\"%s\",\"ports\":%u,\"path\":\"%s\"", r->header.game.c_str(), unsigned(r->header.port_count), json_text(r->stream_path).c_str());
 
 	frame_encoder encoder;
-	encoder.reset(r->ports.size());
+	encoder.reset(r->header.port_count);
 	uint32_t written = 0;
 	uint32_t synced = 0;
 	for (;;)
@@ -373,25 +388,25 @@ void writer_main(recorder *r)
 
 void recorder_start(running_machine &machine, const std::string &folder)
 {
-	if (has_analog_fields(machine))
-	{
-		emit("\"event\":\"stopped\",\"reason\":\"analog_inputs\",\"log\":\"broadcast off: %s has analog inputs\"", machine.system().name);
-		return;
-	}
 	auto r = std::make_unique<recorder>();
 	r->machine = &machine;
 	r->stream_path = folder + "/stream.bin";
 	for (auto &port : machine.ioport().ports())
-		r->ports.push_back(port.second.get());
-	if (r->ports.size() > MAX_PORTS)
 	{
-		emit("\"event\":\"stopped\",\"reason\":\"too_many_ports\",\"log\":\"broadcast off: %u input ports\"", unsigned(r->ports.size()));
+		r->ports.push_back(port.second.get());
+		for (analog_field &analog : port.second->live().analoglist)
+			r->analogs.push_back(&analog);
+	}
+	size_t const channels = r->ports.size() + r->analogs.size() * ANALOG_CHANNELS;
+	if (channels > MAX_PORTS)
+	{
+		emit("\"event\":\"stopped\",\"reason\":\"too_many_ports\",\"log\":\"broadcast off: %u input channels\"", unsigned(channels));
 		return;
 	}
-	r->ring.allocate(r->ports.size(), RING_FRAMES);
+	r->ring.allocate(channels, RING_FRAMES);
 	r->header.engine_build = engine_build();
 	r->header.options_hash = options_hash(machine);
-	r->header.port_count = uint16_t(r->ports.size());
+	r->header.port_count = uint16_t(channels);
 	r->header.frame_attoseconds = frame_attoseconds(machine);
 	r->header.game = machine.system().name;
 	r->rtcs = find_rtcs(machine);
@@ -445,7 +460,9 @@ struct spectator
 	std::vector<ioport_port *> ports;
 	std::vector<device_rtc_interface *> rtcs;
 	std::unordered_map<const ioport_port *, size_t> port_index;
-	std::vector<uint32_t> values;           // (defvalue, digital) per port for the next latch
+	// analog fields of each port and their first channel
+	std::unordered_map<const ioport_port *, std::vector<std::pair<analog_field *, size_t>>> analog_index;
+	std::vector<uint32_t> values;           // two words per channel for the next latch
 	std::deque<record> pending;             // PORTS and SCORE records not applied yet
 	uint32_t synced = 0;                    // frames below this are complete in the stream
 	int64_t end = -1;                       // frame count once the player stopped
@@ -680,12 +697,19 @@ void spectator_start(running_machine &machine, const std::string &folder)
 		s->port_index[port.second.get()] = s->ports.size();
 		s->ports.push_back(port.second.get());
 	}
-	s->values.assign(s->ports.size() * 2, 0);
+	size_t channels = s->ports.size();
+	for (ioport_port *port : s->ports)
+		for (analog_field &analog : port->live().analoglist)
+		{
+			s->analog_index[port].emplace_back(&analog, channels);
+			channels += ANALOG_CHANNELS;
+		}
+	s->values.assign(channels * 2, 0);
 	s->rtcs = find_rtcs(machine);
 	s->mine.engine_build = engine_build();
 	s->mine.rom_hash = rom_hash(machine);
 	s->mine.options_hash = options_hash(machine);
-	s->mine.port_count = uint16_t(std::min<size_t>(s->ports.size(), 0xffff));
+	s->mine.port_count = uint16_t(std::min<size_t>(channels, 0xffff));
 	s->mine.frame_attoseconds = frame_attoseconds(machine);
 	s->mine.game = machine.system().name;
 	if (s->mine.frame_attoseconds)
@@ -828,6 +852,11 @@ void record_frame()
 		p[1] = live.digital;
 		p += 2;
 	}
+	for (analog_field *analog : r.analogs)
+	{
+		shmupx_analog_access::read(*analog, p);
+		p += ANALOG_CHANNELS * 2;
+	}
 	r.ring.commit_write();
 	if (g_state_crc_every && r.frame % g_state_crc_every == 0)
 		emit_state_crc(*r.machine, r.frame);
@@ -846,6 +875,10 @@ void spectator_override_port(ioport_port &port)
 	ioport_port_live &live = port.live();
 	live.defvalue = s.values[found->second * 2];
 	live.digital = s.values[found->second * 2 + 1];
+	auto const analogs = s.analog_index.find(&port);
+	if (analogs != s.analog_index.end())
+		for (auto const &[analog, channel] : analogs->second)
+			shmupx_analog_access::write(*analog, &s.values[channel * 2]);
 }
 
 void spectator_frame_latched(running_machine &machine)

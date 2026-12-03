@@ -72,6 +72,11 @@ struct stream_header
 
 constexpr size_t RTC_REGISTERS = 7;
 
+// Input channels of two words: every port (defvalue, digital), then every analog field of every port, in
+// port order, as ANALOG_CHANNELS channels (accumulated, previous; sensitivity, reverse). The header's
+// port_count is the channel count.
+constexpr size_t ANALOG_CHANNELS = 2;
+
 inline void put_u16(std::vector<uint8_t> &out, uint16_t v) { out.push_back(uint8_t(v)); out.push_back(uint8_t(v >> 8)); }
 inline void put_u32(std::vector<uint8_t> &out, uint32_t v) { put_u16(out, uint16_t(v)); put_u16(out, uint16_t(v >> 16)); }
 inline void put_u64(std::vector<uint8_t> &out, uint64_t v) { put_u32(out, uint32_t(v)); put_u32(out, uint32_t(v >> 32)); }

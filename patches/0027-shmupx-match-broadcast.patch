@@ -2,6 +2,8 @@ Match broadcast (spectator mode): -shmupx_broadcast_out (the player's engine rec
 latched input ports from the start state on) and -shmupx_broadcast_in (a viewer's engine replays the
 match from that stream), and the points where MAME calls src/emu/shmupx_broadcast*.cpp: each port
 latched, the end of latching, after each timeslice, the initial -state load and the OSD present.
+analog_field befriends shmupx_analog_access so analog inputs are recorded and replayed like MAME's
+-record/-playback do.
 The viewer is locked like a ranked match and starts from the same start state. See docs/BROADCAST.md.
 
 diff --git a/scripts/src/emu.lua b/scripts/src/emu.lua
@@ -99,6 +101,18 @@ index 69a1d5f..53861ed 100644
  }
  
  
+diff --git a/src/emu/ioport.h b/src/emu/ioport.h
+index 735d4b0..683d4af 100644
+--- a/src/emu/ioport.h
++++ b/src/emu/ioport.h
+@@ -809,6 +809,7 @@ private:
+ class analog_field
+ {
+ 	friend class ioport_manager;
++	friend struct shmupx_analog_access;       // ShmupX match broadcast records and replays analog inputs
+ 	friend void ioport_field::set_user_settings(const ioport_field::user_settings &settings);
+ 
+ public:
 diff --git a/src/emu/machine.cpp b/src/emu/machine.cpp
 index 9556e0f..9776c01 100644
 --- a/src/emu/machine.cpp
