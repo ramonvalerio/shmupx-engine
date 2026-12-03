@@ -1,0 +1,158 @@
+Tilemaps: depois de carregar um estado, o tile que seria desenhado igual (mesmos dados do gfx, paleta, categoria,
+grupo, flags e máscara) não é desenhado de novo. Só para o driver que pedir (shmupx_verify_on_load): Taito F3.
+
+diff --git a/src/emu/tilemap.cpp b/src/emu/tilemap.cpp
+index 39575ed5..cc16ca55 100644
+--- a/src/emu/tilemap.cpp
++++ b/src/emu/tilemap.cpp
+@@ -669,7 +669,16 @@ tilemap_memory_index tilemap_t::scan_cols_flip_xy(u32 col, u32 row, u32 num_cols
+ 
+ void tilemap_t::postload()
+ {
++	// ShmupX: com shmupx_verify_on_load, o tile já desenhado só é conferido (tile_update)
++	bool const all_dirty = m_all_tiles_dirty;
+ 	mappings_update();
++	if (!all_dirty && !m_tiledrawn.empty())
++	{
++		m_all_tiles_dirty = false;
++		for (u8 &flags : m_tileflags)
++			if (flags != TILE_FLAG_DIRTY)
++				flags = TILE_FLAG_VERIFY;
++	}
+ }
+ 
+ 
+@@ -702,6 +711,8 @@ void tilemap_t::mappings_create()
+ 	m_memory_to_logical.resize(max_memory_index);
+ 	m_logical_to_memory.resize(max_logical_index);
+ 	m_tileflags.resize(max_logical_index);
++	if (m_manager->shmupx_verifies_on_load())
++		m_tiledrawn.resize(max_logical_index);
+ 
+ 	// update the mappings
+ 	mappings_update();
+@@ -782,7 +793,7 @@ void tilemap_t::pixmap_update()
+ 	logical_index logindex = 0;
+ 	for (u32 row = 0; row < m_rows; row++)
+ 		for (u32 col = 0; col < m_cols; col++, logindex++)
+-			if (m_tileflags[logindex] == TILE_FLAG_DIRTY)
++			if (m_tileflags[logindex] >= TILE_FLAG_VERIFY)
+ 				tile_update(logindex, col, row);
+ 
+ 	// mark it all clean
+@@ -805,15 +816,35 @@ void tilemap_t::tile_update(logical_index logindex, u32 col, u32 row)
+ 	// apply the global tilemap flip to the returned flip flags
+ 	u32 flags = m_tileinfo.flags ^ (m_attributes & 0x03);
+ 
+-	// draw the tile, using either direct or transparent
+-	u32 x0 = m_tilewidth * col;
+-	u32 y0 = m_tileheight * row;
+-	m_tileflags[logindex] = tile_draw(m_tileinfo.pen_data, x0, y0,
+-		m_tileinfo.palette_base, m_tileinfo.category, m_tileinfo.group, flags, m_tileinfo.pen_mask);
++	// ShmupX: tile conferido depois de carregar um estado e igual ao desenhado: fica como está
++	tile_drawn drawn;
++	bool same = false;
++	if (!m_tiledrawn.empty() && m_tileinfo.gfxnum != 0xff && m_tileinfo.mask_data == nullptr
++			&& m_tileinfo.pen_data == m_tileinfo.decoder->gfx(m_tileinfo.gfxnum)->get_data(m_tileinfo.code))
++	{
++		drawn = tile_drawn{ m_tileinfo.pen_data, m_tileinfo.palette_base, m_tileinfo.category, m_tileinfo.group, u8(flags), m_tileinfo.pen_mask, m_tiledrawn[logindex].tileflags };
++		same = m_tileflags[logindex] == TILE_FLAG_VERIFY && drawn == m_tiledrawn[logindex];
++	}
+ 
+-	// if mask data is specified, apply it
+-	if ((flags & (TILE_FORCE_LAYER0 | TILE_FORCE_LAYER1 | TILE_FORCE_LAYER2)) == 0 && m_tileinfo.mask_data != nullptr)
+-		m_tileflags[logindex] = tile_apply_bitmask(m_tileinfo.mask_data, x0, y0, m_tileinfo.category, flags);
++	if (same)
++		m_tileflags[logindex] = drawn.tileflags;
++	else
++	{
++		// draw the tile, using either direct or transparent
++		u32 x0 = m_tilewidth * col;
++		u32 y0 = m_tileheight * row;
++		m_tileflags[logindex] = tile_draw(m_tileinfo.pen_data, x0, y0,
++			m_tileinfo.palette_base, m_tileinfo.category, m_tileinfo.group, flags, m_tileinfo.pen_mask);
++
++		// if mask data is specified, apply it
++		if ((flags & (TILE_FORCE_LAYER0 | TILE_FORCE_LAYER1 | TILE_FORCE_LAYER2)) == 0 && m_tileinfo.mask_data != nullptr)
++			m_tileflags[logindex] = tile_apply_bitmask(m_tileinfo.mask_data, x0, y0, m_tileinfo.category, flags);
++		if (!m_tiledrawn.empty())
++		{
++			drawn.tileflags = m_tileflags[logindex];
++			m_tiledrawn[logindex] = drawn;
++		}
++	}
+ 
+ 	// track which gfx have been used for this tilemap
+ 	if (m_tileinfo.gfxnum != 0xff && (m_gfx_used & (1 << m_tileinfo.gfxnum)) == 0)
+@@ -1327,7 +1358,7 @@ void tilemap_t::draw_instance(screen_device &screen, _BitmapClass &dest, const b
+ 				logical_index logindex = row * m_cols + column;
+ 
+ 				// if the current tile is dirty, fix it
+-				if (m_tileflags[logindex] == TILE_FLAG_DIRTY)
++				if (m_tileflags[logindex] >= TILE_FLAG_VERIFY)
+ 					tile_update(logindex, column, row);
+ 
+ 				// if the current summary data is non-zero, we must draw masked
+diff --git a/src/emu/tilemap.h b/src/emu/tilemap.h
+index 7f14f4ef..897d0858 100644
+--- a/src/emu/tilemap.h
++++ b/src/emu/tilemap.h
+@@ -419,6 +419,7 @@ class tilemap_t
+ 
+ 	// internal usage to mark tiles dirty
+ 	static const u8 TILE_FLAG_DIRTY = 0xff;
++	static const u8 TILE_FLAG_VERIFY = 0xfe; // ShmupX: desenhado antes de carregar um estado; conferir (tile_update)
+ 
+ 	// invalid logical index
+ 	static const logical_index INVALID_LOGICAL_INDEX = (logical_index)~0;
+@@ -615,6 +616,19 @@ private:
+ 	// transparency mapping
+ 	bitmap_ind8                 m_flagsmap;             // per-pixel flags
+ 	std::vector<u8>             m_tileflags;            // per-tile flags
++	// ShmupX: com o que cada tile foi desenhado, para não desenhar de novo o que não mudou depois de carregar um estado
++	struct tile_drawn
++	{
++		const u8 *pen_data = nullptr;
++		u32 palette_base = 0;
++		u8 category = 0;
++		u8 group = 0;
++		u8 flags = 0;
++		u8 pen_mask = 0;
++		u8 tileflags = 0;
++		bool operator==(const tile_drawn &) const = default;
++	};
++	std::vector<tile_drawn>     m_tiledrawn;
+ 	u8                          m_pen_to_flags[MAX_PEN_TO_FLAGS * TILEMAP_NUM_GROUPS]; // mapping of pens to flags
+ };
+ 
+@@ -649,6 +663,9 @@ public:
+ 	// global operations on all tilemaps
+ 	void mark_all_dirty();
+ 	void set_flip_all(u32 attributes);
++	// ShmupX: o driver pede que, depois de carregar um estado, só o tile que mudou seja desenhado de novo
++	void shmupx_verify_on_load() { m_shmupx_verify_on_load = true; }
++	bool shmupx_verifies_on_load() const { return m_shmupx_verify_on_load; }
+ 
+ private:
+ 	// tilemap creation
+@@ -662,6 +679,7 @@ private:
+ 	running_machine &       m_machine;
+ 	simple_list<tilemap_t>  m_tilemap_list;
+ 	int                     m_instance;
++	bool                    m_shmupx_verify_on_load = false;
+ };
+ 
+ 
+diff --git a/src/mame/taito/taito_f3_v.cpp b/src/mame/taito/taito_f3_v.cpp
+index a4a1c314..5a22de2d 100644
+--- a/src/mame/taito/taito_f3_v.cpp
++++ b/src/mame/taito/taito_f3_v.cpp
+@@ -502,6 +502,8 @@ void taito_f3_state::create_tilemaps(bool extend)
+ 
+ void taito_f3_state::video_start()
+ {
++	// ShmupX: depois de carregar um estado, só desenha de novo o tile que mudou
++	machine().tilemap().shmupx_verify_on_load();
+ 	const F3config *pCFG = &f3_config_table[0];
+ 
+ 	m_spritelist = nullptr;

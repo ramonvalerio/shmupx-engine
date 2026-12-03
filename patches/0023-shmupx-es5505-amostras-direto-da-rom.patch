@@ -1,0 +1,54 @@
+Taito F3 (som Taito EN): o ES5505 lê as amostras direto da ROM, com o mesmo cálculo de banco por voz do mapa de
+memória.
+
+diff --git a/src/devices/sound/es5506.h b/src/devices/sound/es5506.h
+index 372849f..6efb4ba 100644
+--- a/src/devices/sound/es5506.h
++++ b/src/devices/sound/es5506.h
+@@ -222,6 +222,10 @@ public:
+ 	u16 read(offs_t offset);
+ 	void write(offs_t offset, u16 data, u16 mem_mask = ~0);
+ 
++	// ShmupX: amostras lidas direto da ROM, sem passar pelo mapa de memória, quando o mapa dos dois bancos é uma
++	// ROM com o banco escolhido por voz: rom[(bank_of_voice[voz] + endereço) & mask]. É o que o mapa faria.
++	void set_direct_rom(const u16 *rom, u32 mask, const offs_t *bank_of_voice) { m_direct_rom = rom; m_direct_mask = mask; m_direct_bank = bank_of_voice; }
++
+ protected:
+ 	// device-level overrides
+ 	virtual void device_start() override ATTR_COLD;
+@@ -245,9 +249,19 @@ protected:
+ 	virtual void check_for_end_reverse(es550x_voice *voice, u64 &accum) override;
+ 	virtual void generate_samples(sound_stream &stream) override;
+ 
+-	virtual inline u16 read_sample(es550x_voice *voice, offs_t addr) override { update_index(voice); return m_cache[get_bank(voice->control)].read_word(addr); }
++	virtual inline u16 read_sample(es550x_voice *voice, offs_t addr) override
++	{
++		update_index(voice);
++		if (m_direct_rom) // ShmupX: set_direct_rom (o espaço tem 20 bits de endereço)
++			return m_direct_rom[(m_direct_bank[m_voice_index] + (addr & 0xfffff)) & m_direct_mask];
++		return m_cache[get_bank(voice->control)].read_word(addr);
++	}
+ 
+ private:
++	const u16 *m_direct_rom = nullptr; // ShmupX
++	u32 m_direct_mask = 0;
++	const offs_t *m_direct_bank = nullptr;
++
+ 	// internal state
+ 	inline void reg_write_low(es550x_voice *voice, offs_t offset, u16 data, u16 mem_mask);
+ 	inline void reg_write_high(es550x_voice *voice, offs_t offset, u16 data, u16 mem_mask);
+diff --git a/src/mame/taito/taito_en.cpp b/src/mame/taito/taito_en.cpp
+index dc6de75..32c1018 100644
+--- a/src/mame/taito/taito_en.cpp
++++ b/src/mame/taito/taito_en.cpp
+@@ -61,6 +61,10 @@ void taito_en_device::device_start()
+ 
+ 	save_item(NAME(m_old_clock));
+ 	save_pointer(NAME(m_calculated_otisbank), otisbank_size);
++
++	// ShmupX: o ES5505 lê as amostras direto da ROM, com o mesmo cálculo do mapa (en_otis_map), sem uma chamada
++	// indireta por amostra (duas por voz em cada uma das ~30 mil amostras por segundo)
++	m_ensoniq->set_direct_rom(&m_otisrom[0], m_otisrom.length() - 1, m_calculated_otisbank.get());
+ }
+ 
+ 

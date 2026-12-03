@@ -1,0 +1,420 @@
+ESP (ES5510) da Taito F3 mais leve com o mesmo resultado: run_program para qualquer programa (~1,6x) e run_dariusg,
+gerado para o programa do Darius Gaiden (src/emu/es5510_programas.ipp, ~3,3x).
+
+diff --git a/src/devices/cpu/es5510/es5510.cpp b/src/devices/cpu/es5510/es5510.cpp
+index dba24689..562b21e6 100644
+--- a/src/devices/cpu/es5510/es5510.cpp
++++ b/src/devices/cpu/es5510/es5510.cpp
+@@ -22,6 +22,7 @@
+ #include <cstdarg>
+ #include <cstdio>
+ #include <algorithm>
++#include <cstring>
+ 
+ // Should writes to DOL, which is 16 bits wide, round towards zero?
+ // This seems to fix a noise issue, but may not be what the hardware does.
+@@ -587,7 +588,8 @@ void es5510_device::ser_w(int offset, int16_t data)
+ }
+ 
+ void es5510_device::device_start() {
+-	gpr = std::make_unique<int32_t[]>(0xc0);     // 24 bits, right justified
++	// ShmupX: 0xc0 GPRs e, depois deles, o banco de registradores do run_program (o save state guarda só os GPRs)
++	gpr = std::make_unique<int32_t[]>(257);     // 24 bits, right justified
+ 	instr = std::make_unique<uint64_t[]>(160);    // 48 bits, right justified
+ 	dram = std::make_unique<int16_t[]>(DRAM_SIZE);   // there are up to 20 address bits (at least 16 expected), left justified within the 24 bits of a gpr or dadr; we preallocate all of it.
+ 	set_icountptr(icount);
+@@ -1100,12 +1102,10 @@ void es5510_device::run_once()
+ 	set_HALT(true);
+ 
+ 	// run ESP to the end of its program, a few instructions at a time
+-	// ShmupX: o resto do programa numa chamada só (antes, uma chamada por instrução: 160 por amostra).
+-	// Parado no fim do programa, o laço só gasta o que sobra de icount sem mudar nada.
+-	while (state != STATE_HALTED) {
+-		icount = std::max(1, 0xa0 - int(pc));
+-		execute_run();
+-	}
++	// ShmupX: o resto do programa de uma vez (o mesmo que o execute_run faria): a versão gerada para o
++	// programa conhecido (run_dariusg, es5510_programas.ipp) ou o run_program, para qualquer programa
++	if (state != STATE_HALTED && !run_dariusg())
++		run_program();
+ }
+ 
+ int8_t countLowOnes(int32_t x) {
+@@ -1323,3 +1323,342 @@ int32_t es5510_device::alu_operation(uint8_t op, int32_t a, int32_t b, uint8_t &
+ 		return 0;
+ 	}
+ }
++
++// ShmupX: o programa do ESP até o END, para o run_once (HALT ligado). Faz o mesmo que o execute_run
++// instrução por instrução, mais leve: o estado do laço fica em variáveis locais, os registradores num
++// banco só (GPR e os especiais já calculados, lidos sem desvio), os campos de cada instrução já
++// separados (decoded, refeito quando a instrução muda), o MOV sem passar pela ALU e o endereço da
++// linha de atraso sem divisão quando já está no intervalo. O teste tools/es5510 confere que o estado
++// final é igual ao do execute_run do upstream, com programas e estados aleatórios.
++void es5510_device::run_program()
++{
++	int32_t *const g = gpr.get();
++	int16_t *const d = dram.get();
++	const uint64_t *const ins = instr.get();
++
++	uint8_t pc_ = pc;
++	ram_t r_n = ram, r_p = ram_p, r_pp = ram_pp;
++	int16_t dil_ = dil;
++	int64_t machl_ = machl;
++	bool ovf = mac_overflow;
++	int8_t ccr_ = ccr;
++	int8_t cmr_ = cmr;
++	int16_t dl[2] = { dol[0], dol[1] };
++	int dlc = dol_count;
++	int32_t dbase_ = dbase, dlength_ = dlength, minc = memincrement, mmask = memmask;
++	int8_t mshift = memshift;
++	int32_t abase_ = abase, bbase_ = bbase;
++	int mulshift_ = mulshift;
++	alu_t a = alu;
++	mulacc_t m = mulacc;
++
++	// o banco é o próprio array dos GPR (257 posições; o save state guarda as 0xc0 primeiras): 0xc0..0xff são os
++	// registradores especiais já calculados e 256 é o destino de uma escrita sem efeito
++	int32_t *const rf = g;
++	for (int i = 0xc0; i < 234; i++) rf[i] = 0;
++	rf[234] = (ser0r) << 8; rf[235] = (ser0l) << 8; rf[236] = (ser1r) << 8; rf[237] = (ser1l) << 8;
++	rf[238] = (ser2r) << 8; rf[239] = (ser2l) << 8; rf[240] = (ser3r) << 8; rf[241] = (ser3l) << 8;
++	auto upd_mac = [&] () {
++		rf[242] = ovf ? (machl_ < 0 ? 0x00000000 : 0x00ffffff) : (machl_ >>  0) & 0x00ffffff;
++		rf[243] = ovf ? (machl_ < 0 ? 0x00800000 : 0x007fffff) : (machl_ >> 24) & 0x00ffffff;
++	};
++	upd_mac();
++	rf[244] = (dil_) << 8;
++	rf[245] = dlength_; rf[246] = abase_; rf[247] = bbase_; rf[248] = dbase_; rf[249] = sigreg;
++	rf[250] = ccr_ << 16; rf[251] = cmr_ << 16;
++	rf[252] = 0x00ffffff; rf[253] = 0x00800000; rf[254] = 0x007fffff; rf[255] = 0;
++
++	auto rd = [&] (uint8_t reg) -> int32_t { return rf[reg]; };
++
++	// write_reg com o estado local
++	auto wr = [&] (uint8_t reg, int32_t value) {
++		value &= 0x00ffffff;
++		if (reg < 0xc0) {
++			rf[reg] = value;
++			return;
++		}
++		switch (reg) {
++		case 234: ser0r = (((value) >> 8) & 0xffff); rf[234] = (ser0r) << 8; break;
++		case 235: ser0l = (((value) >> 8) & 0xffff); rf[235] = (ser0l) << 8; break;
++		case 236: ser1r = (((value) >> 8) & 0xffff); rf[236] = (ser1r) << 8; break;
++		case 237: ser1l = (((value) >> 8) & 0xffff); rf[237] = (ser1l) << 8; break;
++		case 238: ser2r = (((value) >> 8) & 0xffff); rf[238] = (ser2r) << 8; break;
++		case 239: ser2l = (((value) >> 8) & 0xffff); rf[239] = (ser2l) << 8; break;
++		case 240: ser3r = (((value) >> 8) & 0xffff); rf[240] = (ser3r) << 8; break;
++		case 241: ser3l = (((value) >> 8) & 0xffff); rf[241] = (ser3l) << 8; break;
++		case 242: {
++			int64_t masked = machl_ & (s64(0x00ffffffU) << 24);
++			int64_t shifted = (int64_t)(value & 0x00ffffff) << 0;
++			machl_ = util::sext(masked | shifted, 48);
++			upd_mac();
++			break;
++		}
++		case 243: {
++			int64_t masked = machl_ & (s64(0x00ffffffU) << 0);
++			int64_t shifted = (int64_t)(value & 0x00ffffff) << 24;
++			machl_ = util::sext(masked | shifted, 48);
++			ovf = false;
++			upd_mac();
++			break;
++		}
++		case 244: {
++			int8_t n = 0;
++			for (int32_t x = value; (x & 1) == 1; x >>= 1)
++				++n;
++			mshift = n;
++			memsiz = 0x00ffffff >> (24 - mshift);
++			mmask = 0x00ffffff & ~memsiz;
++			minc = 1 << mshift;
++			dbase_ &= mmask;
++			rf[248] = dbase_;
++			break;
++		}
++		case 245: dlength_ = value; rf[245] = value; break;
++		case 246: abase_ = value; rf[246] = value; break;
++		case 247: bbase_ = value; rf[247] = value; break;
++		case 248: dbase_ = value; rf[248] = value; break;
++		case 249:
++			sigreg = value;
++			mulshift_ = BIT(sigreg, 22) ? 1 : 2;
++			rf[249] = sigreg;
++			break;
++		case 250: ccr_ = (value >> 16) & FLAG_MASK; rf[250] = ccr_ << 16; break;
++		case 251: cmr_ = (value >> 16) & (FLAG_MASK | FLAG_NOT); rf[251] = cmr_ << 16; break;
++		default: break;
++		}
++	};
++
++	// destino de uma escrita em registrador: GPR, nenhum efeito (DESCARTE) ou especial (wr)
++	auto target = [] (uint8_t reg, bool to_reg, uint16_t &idx, bool &special) {
++		special = to_reg && reg >= 234 && reg <= 251;
++		idx = to_reg && reg < 0xc0 ? reg : 256;
++	};
++	uint16_t mul_idx, alu_idx;
++	bool mul_special, alu_special;
++	target(m.cReg, (m.dst & SRC_DST_REG) != 0, mul_idx, mul_special);
++	target(a.aReg, (a.dst & SRC_DST_REG) != 0, alu_idx, alu_special);
++
++	// write_to_dol
++	auto to_dol = [&] (int32_t value) {
++		uint16_t const dol16 = round_24_to_16(value);
++		if (dlc >= 2) {
++			dl[0] = dl[1];
++			dl[1] = dol16;
++		} else {
++			dl[dlc++] = dol16;
++		}
++	};
++
++	decoded_t beyond;
++	bool ended = false;
++	while (!ended) {
++		r_pp = r_p;
++		r_p = r_n;
++		uint64_t const in = ins[pc_];
++		decoded_t &k = pc_ < std::size(decoded) ? decoded[pc_] : beyond;
++		if (k.raw != in)
++			decode(k, in);
++
++		// RAM cycle N-2 (leitura): DIL
++		if (r_pp.cycle != RAM_CYCLE_WRITE) {
++			if (r_pp.io) {
++				dil_ = 0;
++			} else {
++				dil_ = d[r_pp.address & DRAM_MASK];
++			}
++			rf[244] = (dil_) << 8;
++		}
++
++		// início do RAM cycle N
++		r_n.cycle = k.cycle;
++		r_n.io = k.io;
++		int32_t const offset = rf[pc_];
++		switch (k.access) {
++		case RAM_CONTROL_DELAY: {
++			int32_t const x = dbase_ + offset;
++			int32_t const len = dlength_ + minc;
++			int32_t r;
++			if (x >= 0 && x < len)
++				r = x;
++			else if (len > 0 && x >= len && x - len < len)
++				r = x - len;
++			else
++				r = x % len;
++			r_n.address = (r & mmask) >> mshift;
++			break;
++		}
++		case RAM_CONTROL_TABLE_A:
++			r_n.address = ((abase_ + offset) & mmask) >> mshift;
++			break;
++		case RAM_CONTROL_TABLE_B:
++			r_n.address = ((bbase_ + offset) & mmask) >> mshift;
++			break;
++		case RAM_CONTROL_IO:
++			r_n.address = offset & 0x00fffff0;
++			break;
++		}
++#if defined(__GNUC__)
++		if (!r_n.io)
++			__builtin_prefetch(&d[r_n.address & DRAM_MASK]);
++#endif
++
++		bool const skippable = k.skippable;
++		bool skip = false;
++		if (skippable) {
++			bool sat = (ccr_ & cmr_ & FLAG_MASK) != 0;
++			if (isFlagSet(cmr_, FLAG_NOT))
++				sat = !sat;
++			skip = sat;
++		}
++
++		// resultado do multiplicador N-1
++		if (m.write_result) {
++			m.product = mul_32x32(util::sext(m.cValue, 24), util::sext(m.dValue, 24)) << mulshift_;
++			m.result = m.product + (m.accumulate ? machl_ : 0);
++			ovf = m.result < -(s64(1) << 47) || m.result >= (s64(1) << 47);
++			machl_ = m.result;
++			upd_mac();
++			int32_t const tmp = ovf ? (machl_ < 0 ? 0x00800000 : 0x007fffff) : (m.result & 0x0000ffffff000000ULL) >> 24;
++			rf[mul_idx] = tmp & 0x00ffffff;
++			if (mul_special)
++				wr(m.cReg, tmp);
++			if (m.dst & SRC_DST_DELAY)
++				to_dol(tmp);
++		}
++
++		// início do multiplicador N
++		m.cReg = k.cReg;
++		m.dReg = k.dReg;
++		m.src = k.mac_src;
++		m.dst = k.mac_dst;
++		m.accumulate = k.accumulate;
++		m.write_result = !skip;
++		mul_idx = k.mul_idx;
++		mul_special = k.mul_special;
++		if (m.src == SRC_DST_REG) {
++			m.cValue = rd(m.cReg);
++		} else {
++			uint32_t const dil24 = dil_ << 8;
++			m.cValue = dil24;
++		}
++		m.dValue = rd(m.dReg);
++
++		// resultado da ALU N-1
++		if (a.write_result) {
++			uint8_t flags = ccr_;
++			// MOV (a maior parte dos programas) não mexe nas flags
++			a.result = a.op == 0x9 ? a.bValue : alu_operation(a.op, a.aValue, a.bValue, flags);
++			if (a.op != OP_CMP) {
++				rf[alu_idx] = a.result & 0x00ffffff;
++				if (alu_special)
++					wr(a.aReg, a.result);
++				if (a.dst & SRC_DST_DELAY)
++					to_dol(a.result);
++			}
++			if (a.update_ccr) {
++				ccr_ = flags;
++				rf[250] = ccr_ << 16;
++			}
++		}
++
++		// início da ALU N
++		a.aReg = k.aReg;
++		a.bReg = k.bReg;
++		a.op = k.op;
++		a.src = k.alu_src;
++		a.dst = k.alu_dst;
++		a.write_result = !skip || (a.op == OP_CMP);
++		a.update_ccr = !skippable || (a.op == OP_CMP);
++		alu_idx = k.alu_idx;
++		alu_special = k.alu_special;
++
++		if (a.op == 0xf) {
++			// END com o HALT ligado (alu_operation_end): para aqui, sem voltar o PC a 0
++			state = STATE_HALTED;
++			host_control &= ~0x04;
++			dbase_ -= minc;
++			if (dbase_ < 0)
++				dbase_ = dlength_;
++			rf[248] = dbase_;
++			ended = true;
++		} else if (k.one_operand) {
++			if (a.src == SRC_DST_REG) {
++				a.bValue = rd(a.bReg);
++			} else {
++				a.bValue = dil_ << 8;
++			}
++		} else {
++			if (a.src == SRC_DST_REG) {
++				a.aValue = rd(a.aReg);
++			} else {
++				a.aValue = dil_ << 8;
++			}
++			a.bValue = rd(a.bReg);
++		}
++
++		// RAM cycle N-1 (escrita)
++		if (r_p.cycle != RAM_CYCLE_READ) {
++			if (r_p.cycle == RAM_CYCLE_WRITE && !r_p.io) {
++				d[r_p.address & DRAM_MASK] = dl[0];
++			}
++			dl[0] = dl[1];
++			if (dlc > 0)
++				--dlc;
++		}
++
++		++pc_;
++	}
++	pc = pc_;
++	ram = r_n;
++	ram_p = r_p;
++	ram_pp = r_pp;
++	dil = dil_;
++	machl = machl_;
++	mac_overflow = ovf;
++	ccr = ccr_;
++	cmr = cmr_;
++	dol[0] = dl[0];
++	dol[1] = dl[1];
++	dol_count = dlc;
++	dbase = dbase_;
++	dlength = dlength_;
++	memincrement = minc;
++	memmask = mmask;
++	memshift = mshift;
++	abase = abase_;
++	bbase = bbase_;
++	mulshift = mulshift_;
++	alu = a;
++	mulacc = m;
++	icount = 0; // o laço do run_once terminava gastando o resto da fatia parado
++}
++
++// ShmupX: os campos de uma instrução do ESP já separados (run_program)
++void es5510_device::decode(decoded_t &k, uint64_t in)
++{
++	ram_control_t const &rc = RAM_CONTROL[(in >> 3) & 0x07];
++	const op_select_t &os = OPERAND_SELECT[(in >> 8) & 0x0f];
++	k.raw = in;
++	k.cycle = rc.cycle;
++	k.access = rc.access;
++	k.io = rc.access == RAM_CONTROL_IO;
++	k.mac_src = os.mac_src;
++	k.mac_dst = os.mac_dst;
++	k.alu_src = os.alu_src;
++	k.alu_dst = os.alu_dst;
++	k.skippable = (in & (0x01 << 7)) != 0;
++	k.accumulate = ((in >> 6) & 0x01) != 0;
++	k.op = (in >> 12) & 0x0f;
++	k.one_operand = ALU_OPS[k.op].operands == 1;
++	k.aReg = (in >> 16) & 0xff;
++	k.bReg = (in >> 24) & 0xff;
++	k.cReg = (uint8_t)((in >> 32) & 0xff);
++	k.dReg = (uint8_t)((in >> 40) & 0xff);
++	k.mul_special = (k.mac_dst & SRC_DST_REG) && k.cReg >= 234 && k.cReg <= 251;
++	k.mul_idx = (k.mac_dst & SRC_DST_REG) && k.cReg < 0xc0 ? k.cReg : 256;
++	k.alu_special = (k.alu_dst & SRC_DST_REG) && k.aReg >= 234 && k.aReg <= 251;
++	k.alu_idx = (k.alu_dst & SRC_DST_REG) && k.aReg < 0xc0 ? k.aReg : 256;
++}
++
++// ShmupX: run_program já resolvido para programas conhecidos (gerado por tools/es5510/gerar_programa.py)
++#include "es5510_programas.ipp"
+diff --git a/src/devices/cpu/es5510/es5510.h b/src/devices/cpu/es5510/es5510.h
+index f189fd3b..b9a9e442 100644
+--- a/src/devices/cpu/es5510/es5510.h
++++ b/src/devices/cpu/es5510/es5510.h
+@@ -113,6 +113,8 @@ public:
+ 	bool get_HALT() { return halt_asserted; }
+ 
+ 	void run_once();
++	void run_program(); // ShmupX
++	bool run_dariusg(); // ShmupX: o programa do Darius Gaiden (es5510_programas.ipp)
+ 	void list_program(void(p)(const char *, ...));
+ 
+ 	// for testing purposes
+@@ -192,6 +194,21 @@ private:
+ 	alu_t alu;
+ 	mulacc_t mulacc;
+ 	ram_t ram, ram_p, ram_pp; // ram operations for cycles N, N-1 and N-2
++
++	// ShmupX: instruções já separadas em campos (run_program); refeitas quando a instrução muda
++	struct decoded_t {
++		uint64_t raw = ~uint64_t(0);
++		ram_cycle_t cycle;
++		ram_control_access_t access;
++		bool io;
++		op_src_dst_t mac_src, mac_dst, alu_src, alu_dst;
++		bool skippable, accumulate, one_operand;
++		uint8_t op, aReg, bReg, cReg, dReg;
++		uint16_t mul_idx, alu_idx; // GPR de destino, ou 256 (sem efeito)
++		bool mul_special, alu_special; // destino é um registrador especial (write_reg)
++	};
++	decoded_t decoded[160];
++	void decode(decoded_t &k, uint64_t in);
+ };
+ 
+ DECLARE_DEVICE_TYPE(ES5510, es5510_device)
