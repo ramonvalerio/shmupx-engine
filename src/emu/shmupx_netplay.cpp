@@ -2345,6 +2345,12 @@ int64_t take_forgiven_ticks()
 }
 
 
+void forgive_ticks(int64_t ticks)
+{
+	g_forgiven_ticks += ticks;
+}
+
+
 bool field_state(const ioport_field &field, bool &state)
 {
 	if (g.mode == run_mode::NONE)
