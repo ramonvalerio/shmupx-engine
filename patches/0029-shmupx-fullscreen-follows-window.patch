@@ -11,7 +11,7 @@ index 05edc50..900bcb8 100644
  	emu["pause"] = [this] () { return machine().pause(); };
  	emu["unpause"] = [this] () { return machine().resume(); };
 diff --git a/src/osd/windows/window.cpp b/src/osd/windows/window.cpp
-index 1393e3e..15f5c16 100644
+index 1393e3e..5282e24 100644
 --- a/src/osd/windows/window.cpp
 +++ b/src/osd/windows/window.cpp
 @@ -91,6 +91,9 @@ static HWND shmupx_fullscreen_z_order(running_machine &machine)
@@ -62,13 +62,13 @@ index 1393e3e..15f5c16 100644
 +	// what was shown before the first move is how the game was opened
 +	static std::string shown;
 +	if (shown.empty())
-+		shown = std::string(video_config.windowed ? "window|" : "fullscreen|") + window.monitor()->devicename();
++		shown = std::string(video_config.windowed ? "window|" : "fullscreen|") + std::string(window.monitor()->devicename());
 +
 +	// a fullscreen window moved by Windows (Win+Shift+arrow) covers the whole new monitor
 +	if (window.fullscreen() && std::uintptr_t(window.monitor()->oshandle()) != handle)
-+		shmupx_apply_display(monitors, { target->devicename(), true });
++		shmupx_apply_display(monitors, { std::string(target->devicename()), true });
 +
-+	std::string const now = std::string(window.fullscreen() ? "fullscreen|" : "window|") + target->devicename();
++	std::string const now = std::string(window.fullscreen() ? "fullscreen|" : "window|") + std::string(target->devicename());
 +	if (shown != now)
 +	{
 +		shown = now;
