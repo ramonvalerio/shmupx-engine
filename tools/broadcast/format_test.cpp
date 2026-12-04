@@ -33,6 +33,7 @@ stream_header sample_header()
 {
 	stream_header h;
 	h.engine_build = 0x0123456789abcdefull;
+	h.plugin_build = 0xfedcba9876543210ull;
 	h.rom_hash = 0xdeadbeef;
 	h.start_state_hash = 0x12345678;
 	h.options_hash = 0xcafef00d;
@@ -60,7 +61,7 @@ void test_header()
 	check(decode_header(bytes.data(), bytes.size(), out, used) == parse_result::OK, "header parses");
 	check(used == bytes.size(), "header used");
 	check(out.engine_build == h.engine_build && out.rom_hash == h.rom_hash && out.start_state_hash == h.start_state_hash
-			&& out.options_hash == h.options_hash && out.port_count == h.port_count && out.frame_attoseconds == h.frame_attoseconds
+			&& out.plugin_build == h.plugin_build && out.options_hash == h.options_hash && out.port_count == h.port_count && out.frame_attoseconds == h.frame_attoseconds
 			&& out.game == h.game && out.protocol == PROTOCOL_VERSION && out.rtc_registers == h.rtc_registers, "header round trip");
 	bytes[0] = 'X';
 	check(decode_header(bytes.data(), bytes.size(), out, used) == parse_result::BAD, "bad magic");

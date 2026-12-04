@@ -44,7 +44,7 @@
 
 #if defined(__has_include)
 #if __has_include("shmupx_build_id.h")
-#include "shmupx_build_id.h"    // written by the build workflow: hash of everything that changes emulation
+#include "shmupx_build_id.h"    // written by the build workflow: emulation and plugin ids
 #endif
 #endif
 
@@ -71,6 +71,9 @@ struct shmupx_analog_access
 
 #ifndef SHMUPX_ENGINE_BUILD_ID
 #define SHMUPX_ENGINE_BUILD_ID "dev " __DATE__ " " __TIME__
+#endif
+#ifndef SHMUPX_PLUGIN_BUILD_ID
+#define SHMUPX_PLUGIN_BUILD_ID "dev"
 #endif
 
 namespace shmupx_broadcast {
@@ -154,6 +157,11 @@ uint64_t fnv1a64(const std::string &text)
 uint64_t engine_build()
 {
 	return fnv1a64(SHMUPX_ENGINE_BUILD_ID);
+}
+
+uint64_t plugin_build()
+{
+	return fnv1a64(SHMUPX_PLUGIN_BUILD_ID);
 }
 
 // every ROM region, in name order (the same data on both sides or nothing matches)
@@ -405,6 +413,7 @@ void recorder_start(running_machine &machine, const std::string &folder)
 	}
 	r->ring.allocate(channels, RING_FRAMES);
 	r->header.engine_build = engine_build();
+	r->header.plugin_build = plugin_build();
 	r->header.options_hash = options_hash(machine);
 	r->header.port_count = uint16_t(channels);
 	r->header.frame_attoseconds = frame_attoseconds(machine);
@@ -471,6 +480,7 @@ struct spectator
 	uint32_t next = 0;                      // frame of the next latch
 	bool prepared = false;                  // the records of `next` are applied
 	int64_t expected_score = 0;
+	bool check_score = true;                // the player's score was read by this same plugin
 	double fps = 60.0;
 	bool catching_up = false;
 	bool announced_live = false;
@@ -707,6 +717,7 @@ void spectator_start(running_machine &machine, const std::string &folder)
 	s->values.assign(channels * 2, 0);
 	s->rtcs = find_rtcs(machine);
 	s->mine.engine_build = engine_build();
+	s->mine.plugin_build = plugin_build();
 	s->mine.rom_hash = rom_hash(machine);
 	s->mine.options_hash = options_hash(machine);
 	s->mine.port_count = uint16_t(std::min<size_t>(channels, 0xffff));
@@ -751,6 +762,11 @@ void spectator_armed(const std::string &path)
 	for (size_t i = 0; i < t.rtc_registers.size() / RTC_REGISTERS; i++)
 		for (size_t k = 0; k < RTC_REGISTERS; k++)
 			(s.rtcs[i]->*rtc_access::registers())[k] = int(t.rtc_registers[i * RTC_REGISTERS + k]);
+	// another plugin may read the score differently: the replay still plays, but a score difference
+	// no longer proves that the emulation diverged
+	s.check_score = t.plugin_build == m.plugin_build;
+	if (!s.check_score)
+		emit("\"event\":\"score_check_off\",\"reason\":\"plugin_changed\"");
 	s.next = 0;
 	s.prepared = false;
 	g_score = 0;
@@ -884,7 +900,7 @@ void spectator_override_port(ioport_port &port)
 void spectator_frame_latched(running_machine &machine)
 {
 	spectator &s = *g_spectator;
-	if (g_score != s.expected_score)
+	if (s.check_score && g_score != s.expected_score)
 	{
 		emit("\"event\":\"desync\",\"frame\":%u,\"score\":%s,\"player_score\":%s", s.next, std::to_string(g_score).c_str(), std::to_string(s.expected_score).c_str());
 		spectator_fail("desync");

@@ -52,14 +52,15 @@ Little-endian. One file per match, append only.
 | 0 | 4 | magic `SXBR` |
 | 4 | 2 | protocol version (1) |
 | 6 | 2 | header size (64 + 1 + name length + 1 + 28 × clocks) |
-| 8 | 8 | engine build id: FNV-1a of `SHMUPX_ENGINE_BUILD_ID` (the build workflow hashes `upstream.env`, `src`, `patches`, `plugins`, `states`) |
+| 8 | 8 | engine build id: FNV-1a of `SHMUPX_ENGINE_BUILD_ID` (the build workflow hashes `upstream.env`, `src`, `patches`) |
 | 16 | 4 | ROM hash: CRC-32 over every ROM region (name, then the CRC of its data), by region name |
 | 20 | 4 | start state hash: CRC-32 of the start state file the match loaded |
 | 24 | 4 | options hash: CRC-32 of the system name, `bios`, `ramsize` and every slot option |
 | 28 | 2 | input channel count (see below) |
 | 30 | 2 | reserved (0) |
 | 32 | 8 | frame period of the primary screen, attoseconds |
-| 40 | 24 | reserved (0) |
+| 40 | 8 | plugin id: FNV-1a of `SHMUPX_PLUGIN_BUILD_ID` (the build workflow hashes `plugins`) |
+| 48 | 16 | reserved (0) |
 | 64 | 1 + n | game (system) name |
 | 65 + n | 1 + 28 × c | real-time clock count, then the 7 calendar registers (`i32`) of each clock at frame 0 |
 
@@ -68,6 +69,10 @@ engine sets it from the PC's clock at boot; the Neo Geo's uPD4990A rebuilds its 
 every second, so two engines loading the same start state drift apart after one second of emulated time.
 The player copies the registers once, when the start state loads (never per frame); the viewer writes them
 into its own clocks right after checking the header, before frame 0. Online co-op does the same.
+
+A recording stays watchable across releases as long as the emulation is the same: only `upstream.env`, `src`
+or `patches` change the build id, and a regenerated start state only affects its own game. The plugin and its
+maps must therefore never write emulated memory or read addresses with side effects.
 
 A viewer whose build, ROMs, start state, options, port count or frame period differ stops with
 `version_mismatch`, `rom_mismatch`, `start_state_mismatch`, `options_mismatch` or `game_mismatch`; the
@@ -106,7 +111,9 @@ second of `SYNC` records.
 3. Without the next frame it waits (`buffering`) until 3 s are buffered or the match ended. The time spent
    waiting is not made up later by the throttle.
 4. At every frame it compares its score with the player's; a difference is a `desync` and the viewer stops
-   (there are no keyframes to recover from; the Client says the match cannot be followed).
+   (there are no keyframes to recover from; the Client says the match cannot be followed). When the stream
+   was recorded with another plugin id, a map may read the score differently, so the comparison is off
+   (`score_check_off`) and `ended` still reports both final scores.
 5. At `END` it shows the last frame (`ended`, with both scores) until the window closes.
 
 A late joiner replays the whole match from frame 0 in fast forward. Viewer-made keyframes are a later
@@ -115,7 +122,7 @@ phase, only if catch-up on the heaviest boards turns out too slow.
 ### Events (standard output, `SHMUPX_BROADCAST {json}`)
 
 - player: `recording` (`game`, `ports`, `path`), `ended` (`frames`), `stopped` (`reason`, `log`);
-- viewer: `watching`, `waiting`, `live`, `catching_up`, `buffering`, `playing`, `desync` (`frame`,
+- viewer: `watching`, `waiting`, `score_check_off`, `live`, `catching_up`, `buffering`, `playing`, `desync` (`frame`,
   `score`, `player_score`), `ended`, `summary`, `error` (`reason`).
 
 ## Determinism
@@ -133,7 +140,7 @@ broadcast kill switch).
   every pull request that touches `src/`, `patches/` or the plugin). Same scripted ranked with and without
   broadcast: save states byte-identical every 600 frames, frame times within noise; a viewer from frame 0
   and a late joiner match the player's machine state every 600 frames and reach the final score; an
-  altered stream is reported as a desync.
+  altered stream is reported as a desync, unless it is marked as recorded with another plugin.
 - `tools/broadcast/stream.py` (`info`, `alter`) and `tools/broadcast/feed.py` (plays the relay for a
   viewer: late join, 2 s segments, latency).
 

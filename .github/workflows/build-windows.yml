@@ -67,13 +67,17 @@ jobs:
             echo "patch: $p"
             git -C mame apply --whitespace=nowarn "../$p"
           done
-          # Match broadcast build id: a player and a viewer replay the same match only on the same
-          # emulation. Hash everything that changes emulation or the score the plugin reports (not docs,
-          # tools or workflows), so a docs-only build stays compatible with the previous one.
-          build_id=$(cd engine && git ls-files -z upstream.env src patches plugins states | sort -z \
-            | xargs -0 sha256sum | sha256sum | cut -c1-16)
-          echo "broadcast build id: $build_id"
-          printf '#define SHMUPX_ENGINE_BUILD_ID "%s"\n' "$build_id" > mame/src/emu/shmupx_build_id.h
+          # Match broadcast ids (docs/BROADCAST.md). A recording replays only on the same emulation, so
+          # the build id covers what defines it: upstream tag, our sources and our patches. The plugin only
+          # reads memory, so a new map or plugin keeps old recordings watchable; its own id tells a viewer
+          # whether the player's score was read by the same plugin. Start states are not hashed here: each
+          # stream carries the hash of the one it started from.
+          hash_of() { (cd engine && git ls-files -z "$@" | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16); }
+          build_id=$(hash_of upstream.env src patches)
+          plugin_id=$(hash_of plugins)
+          echo "broadcast build id: $build_id, plugin id: $plugin_id"
+          printf '#define SHMUPX_ENGINE_BUILD_ID "%s"\n#define SHMUPX_PLUGIN_BUILD_ID "%s"\n' "$build_id" "$plugin_id" \
+            > mame/src/emu/shmupx_build_id.h
 
       # Cache de compilação (ccache) entre builds: só o que mudou (patches, drivers) é recompilado.
       # Sem cabeçalho pré-compilado (PRECOMPILE=0), que o ccache não aproveita.
