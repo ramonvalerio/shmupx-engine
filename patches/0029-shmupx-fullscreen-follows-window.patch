@@ -1,17 +1,17 @@
 diff --git a/src/frontend/mame/luaengine.cpp b/src/frontend/mame/luaengine.cpp
-index 05edc50..c0c7092 100644
+index 05edc50..900bcb8 100644
 --- a/src/frontend/mame/luaengine.cpp
 +++ b/src/frontend/mame/luaengine.cpp
 @@ -920,6 +920,7 @@ void lua_engine::initialize()
  	emu["shmupx_broadcast_score"] = [] (double score) { shmupx_broadcast::report_score(int64_t(score)); };
  	emu["shmupx_typed_text"] = [] () { return shmupx_overlay::take_typed_text(); };
  	emu["shmupx_set_input_default"] = [this] (const char *type, const char *seq) { return shmupx_overlay::set_input_default(machine(), type, seq); };
-+	emu["shmupx_shown_monitor"] = [] () { return shmupx_overlay::take_shown_monitor(); };
++	emu["shmupx_shown_display"] = [] () { return shmupx_overlay::take_shown_display(); };
  	emu["shmupx_set_display"] = [] (const char *monitor, bool fullscreen) { shmupx_overlay::request_display(monitor, fullscreen); };
  	emu["pause"] = [this] () { return machine().pause(); };
  	emu["unpause"] = [this] () { return machine().resume(); };
 diff --git a/src/osd/windows/window.cpp b/src/osd/windows/window.cpp
-index 1393e3e..8ee1f6e 100644
+index 1393e3e..15f5c16 100644
 --- a/src/osd/windows/window.cpp
 +++ b/src/osd/windows/window.cpp
 @@ -91,6 +91,9 @@ static HWND shmupx_fullscreen_z_order(running_machine &machine)
@@ -24,7 +24,7 @@ index 1393e3e..8ee1f6e 100644
  // minimum window dimension
  #define MIN_WINDOW_DIMX                 200
  #define MIN_WINDOW_DIMY                 50
-@@ -570,6 +573,54 @@ static void shmupx_apply_display(monitor_module &monitors, shmupx_overlay::displ
+@@ -570,6 +573,55 @@ static void shmupx_apply_display(monitor_module &monitors, shmupx_overlay::displ
  }
  
  
@@ -39,7 +39,7 @@ index 1393e3e..8ee1f6e 100644
 +//  shmupx_follow_window
 +//  ShmupX: the borderless game on a PC monitor stays on the monitor that shows
 +//  most of its window, also in fullscreen, and the plugin is
-+//  told when that monitor changes
++//  told when that monitor or the screen mode changes
 +//============================================================
 +
 +static void shmupx_follow_window(monitor_module &monitors, running_machine &machine)
@@ -59,19 +59,20 @@ index 1393e3e..8ee1f6e 100644
 +	if (!target)
 +		return;
 +
-+	// the monitor shown before the first move is the one the game was opened on
++	// what was shown before the first move is how the game was opened
 +	static std::string shown;
 +	if (shown.empty())
-+		shown = window.monitor()->devicename();
++		shown = std::string(video_config.windowed ? "window|" : "fullscreen|") + window.monitor()->devicename();
 +
 +	// a fullscreen window moved by Windows (Win+Shift+arrow) covers the whole new monitor
 +	if (window.fullscreen() && std::uintptr_t(window.monitor()->oshandle()) != handle)
 +		shmupx_apply_display(monitors, { target->devicename(), true });
 +
-+	if (shown != target->devicename())
++	std::string const now = std::string(window.fullscreen() ? "fullscreen|" : "window|") + target->devicename();
++	if (shown != now)
 +	{
-+		shown = target->devicename();
-+		shmupx_overlay::report_shown_monitor(shown);
++		shown = now;
++		shmupx_overlay::report_shown_display(shown);
 +	}
 +}
 +
@@ -79,7 +80,7 @@ index 1393e3e..8ee1f6e 100644
  //============================================================
  //  winwindow_process_events
  //  (main thread)
-@@ -697,6 +748,13 @@ void windows_osd_interface::process_events(bool ingame, bool nodispatch)
+@@ -697,6 +749,13 @@ void windows_osd_interface::process_events(bool ingame, bool nodispatch)
  	if (shmupx_overlay::take_display_request(shmupx_display) && m_monitor_module)
  		shmupx_apply_display(*m_monitor_module, shmupx_display);
  
@@ -93,7 +94,7 @@ index 1393e3e..8ee1f6e 100644
  	// update the cursor state after processing events
  	winwindow_update_cursor_state(machine());
  }
-@@ -1540,6 +1598,11 @@ LRESULT CALLBACK win_window_info::video_window_proc(HWND wnd, UINT message, WPAR
+@@ -1540,6 +1599,11 @@ LRESULT CALLBACK win_window_info::video_window_proc(HWND wnd, UINT message, WPAR
  		InvalidateRect(wnd, nullptr, FALSE);
  		break;
  
@@ -105,7 +106,7 @@ index 1393e3e..8ee1f6e 100644
  	// get min/max info: set the minimum window size
  	case WM_GETMINMAXINFO:
  		{
-@@ -2118,6 +2181,13 @@ void win_window_info::set_fullscreen(int fullscreen)
+@@ -2118,6 +2182,13 @@ void win_window_info::set_fullscreen(int fullscreen)
  	// if we're in the right state, punt
  	if (this->fullscreen() == fullscreen)
  		return;

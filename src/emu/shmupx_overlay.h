@@ -48,11 +48,11 @@ void request_display(std::string monitor, bool fullscreen);
 // OSD event loop: the pending request, if any
 bool take_display_request(display_request &request);
 
-// OSD event loop: the game is now shown on another monitor (Windows device name)
-void report_shown_monitor(std::string monitor);
+// OSD event loop: the screen mode or monitor of the game changed ("fullscreen|\\.\DISPLAY2")
+void report_shown_display(std::string display);
 
-// emu.shmupx_shown_monitor: the new monitor since the last call; empty: no change
-std::string take_shown_monitor();
+// emu.shmupx_shown_display: the change since the last call; empty: none
+std::string take_shown_display();
 
 } // namespace shmupx_overlay
 
