@@ -11,7 +11,7 @@ index 05edc50..c0c7092 100644
  	emu["pause"] = [this] () { return machine().pause(); };
  	emu["unpause"] = [this] () { return machine().resume(); };
 diff --git a/src/osd/windows/window.cpp b/src/osd/windows/window.cpp
-index 1393e3e..7ee2fc7 100644
+index 1393e3e..8ee1f6e 100644
 --- a/src/osd/windows/window.cpp
 +++ b/src/osd/windows/window.cpp
 @@ -91,6 +91,9 @@ static HWND shmupx_fullscreen_z_order(running_machine &machine)
@@ -24,20 +24,27 @@ index 1393e3e..7ee2fc7 100644
  // minimum window dimension
  #define MIN_WINDOW_DIMX                 200
  #define MIN_WINDOW_DIMY                 50
-@@ -570,6 +573,47 @@ static void shmupx_apply_display(monitor_module &monitors, shmupx_overlay::displ
+@@ -570,6 +573,54 @@ static void shmupx_apply_display(monitor_module &monitors, shmupx_overlay::displ
  }
  
  
++// ShmupX: only a modern PC monitor follows the window; a CRT mode (switchres) is tied to its monitor
++static bool shmupx_monitor_follows_window(running_machine &machine)
++{
++	return shmupx_borderless(machine) && !downcast<windows_options &>(machine.options()).switch_res();
++}
++
++
 +//============================================================
 +//  shmupx_follow_window
-+//  ShmupX: the borderless game stays on the monitor that shows
++//  ShmupX: the borderless game on a PC monitor stays on the monitor that shows
 +//  most of its window, also in fullscreen, and the plugin is
 +//  told when that monitor changes
 +//============================================================
 +
 +static void shmupx_follow_window(monitor_module &monitors, running_machine &machine)
 +{
-+	if (osd_common_t::window_list().empty() || !shmupx_borderless(machine))
++	if (osd_common_t::window_list().empty() || !shmupx_monitor_follows_window(machine))
 +		return;
 +	auto &window = dynamic_cast<win_window_info &>(*osd_common_t::window_list().front());
 +	HWND const wnd = window.platform_window();
@@ -72,7 +79,7 @@ index 1393e3e..7ee2fc7 100644
  //============================================================
  //  winwindow_process_events
  //  (main thread)
-@@ -697,6 +741,13 @@ void windows_osd_interface::process_events(bool ingame, bool nodispatch)
+@@ -697,6 +748,13 @@ void windows_osd_interface::process_events(bool ingame, bool nodispatch)
  	if (shmupx_overlay::take_display_request(shmupx_display) && m_monitor_module)
  		shmupx_apply_display(*m_monitor_module, shmupx_display);
  
@@ -86,7 +93,7 @@ index 1393e3e..7ee2fc7 100644
  	// update the cursor state after processing events
  	winwindow_update_cursor_state(machine());
  }
-@@ -1540,6 +1591,11 @@ LRESULT CALLBACK win_window_info::video_window_proc(HWND wnd, UINT message, WPAR
+@@ -1540,6 +1598,11 @@ LRESULT CALLBACK win_window_info::video_window_proc(HWND wnd, UINT message, WPAR
  		InvalidateRect(wnd, nullptr, FALSE);
  		break;
  
@@ -98,14 +105,14 @@ index 1393e3e..7ee2fc7 100644
  	// get min/max info: set the minimum window size
  	case WM_GETMINMAXINFO:
  		{
-@@ -2118,6 +2174,13 @@ void win_window_info::set_fullscreen(int fullscreen)
+@@ -2118,6 +2181,13 @@ void win_window_info::set_fullscreen(int fullscreen)
  	// if we're in the right state, punt
  	if (this->fullscreen() == fullscreen)
  		return;
 +
 +	// ShmupX: borderless fullscreen opens on the monitor that shows most of the window, as maximizing
 +	// does (asked while still in window mode, monitor_from_rect answers with that one)
-+	if (fullscreen && shmupx_borderless(machine()) && !IsIconic(platform_window()))
++	if (fullscreen && shmupx_monitor_follows_window(machine()) && !IsIconic(platform_window()))
 +		if (auto const nearest = monitor_from_rect(nullptr))
 +			shmupx_set_monitor(nearest);
 +
