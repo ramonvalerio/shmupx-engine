@@ -46,6 +46,11 @@
 -- (start), como dois processos seguidos. Ou "ok":false com "reason" (o Client então abre outro
 -- processo). Não troca na dupla online nem para o ranked com outro plugin rodando.
 --
+-- On the ranked result screen, SHMUPX {"ev":"insert_coin"} means the player pressed coin and wants
+-- another match (caravana.lua). The Client answers with coin_spin (the coin spins over the result
+-- while the credit is spent) and then trocar, or with message<TAB><text>, a line shown over the game
+-- (for example, no credits left).
+--
 -- Sair (comando do Client na entrada padrão): `sair` fecha o jogo como o X da janela (o motor sai
 -- normalmente e o fim da partida é registrado). Serve quando não há janela no PC: na TV pelo MiSTer
 -- (-video mister) o motor não abre janela, e o PARAR JOGO do Client não tinha onde clicar.
@@ -292,6 +297,10 @@ local function start_commands()
 				switch_game(fields)
 			elseif fields[1] == 'sair' then
 				manager.machine:exit()
+			elseif fields[1] == 'message' and fields[2] then
+				manager.machine:popmessage(fields[2])
+			elseif fields[1] == 'coin_spin' and caravana then
+				caravana.spin_coin()
 			end
 		end
 		reader:start(COMMAND_READER)

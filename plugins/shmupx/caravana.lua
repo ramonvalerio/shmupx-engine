@@ -15,6 +15,10 @@
 -- até ali vale. A mesma tela (FIM DE JOGO) aparece no game over de qualquer partida ranked
 -- (Hi-Score e Caravan), pelo show_result.
 --
+-- On the ranked result screen, pressing coin sends SHMUPX {"ev":"insert_coin"}: the Client spends a
+-- credit and reopens the game from the ranked start state. Right before that it sends the coin_spin
+-- command, and the ShmupX coin spins in place of the result (caravana/coin_*.png, tools/coin_textures.py).
+--
 --   SHMUPX {"ev":"caravan_end","frame":18001,"seconds":300}   o tempo do Caravan acabou
 --
 -- Custo: algumas texturas carregadas uma vez e ~10 quads por quadro na camada de interface do MAME,
@@ -41,6 +45,76 @@ return function(path, emit, env, hooks)
 	local textures = nil -- nome -> { tex, bitmap, w, h }
 	local started_at, finished = nil, false
 	local result = nil
+
+	-- Coin on the ranked result screen: asks the Client for a new match (from the ranked start
+	-- state, spending another credit). The grace period keeps a player who is still hitting coin
+	-- for the game's "continue?" screen from spending it by accident.
+	local COIN_GRACE_SECONDS, COIN_REPEAT_SECONDS = 1.5, 3
+	local coin = nil -- { fields, ready_at, was_down }
+
+	local function now()
+		return emu.osd_ticks() / emu.osd_ticks_per_second()
+	end
+
+	-- Coin spin: the Client's coin (room.css coin-toss) over the result screen. It stays still for a
+	-- moment after the spin, until the game reopens; if it does not, the result comes back.
+	local SPIN_SECONDS, SPIN_HOLD_SECONDS = 1.6, 1.5
+	-- Three turns, ending on the front face: the paused machine redraws at ~30 fps, and faster turns
+	-- strobe instead of spinning.
+	local SPIN_DEGREES = 1080
+	local COIN_HEIGHT, COIN_MAX_WIDTH = 0.36, 0.6 -- diameter, as fractions of the window
+	local COIN_EDGE = 0.07 -- width of the coin seen edge-on, as a fraction of the diameter
+	local SPIN_SHADE = 0xc8000000
+	local COIN_TEXTURES = { 'coin_front', 'coin_back', 'coin_glow', 'coin_ring' }
+	-- { progress, value } keyframes
+	local LIFT = { { 0, 0 }, { 0.10, 0.04 }, { 0.40, -0.03 }, { 0.68, 0 }, { 0.80, -0.02 }, { 0.90, 0 }, { 1, 0 } }
+	local SIZE = { { 0, 1 }, { 0.10, 0.95 }, { 0.40, 1.06 }, { 0.68, 1 }, { 0.80, 1.03 }, { 0.90, 1 }, { 1, 1 } }
+	local GLOW_ALPHA = { { 0, 0 }, { 0.35, 1 }, { 1, 0 } }
+	local GLOW_SIZE = { { 0, 0.8 }, { 0.35, 1.08 }, { 1, 1.25 } }
+	local RING_START, RING_SECONDS = 1.1, 0.55
+	local RING_ALPHA = { { 0, 0 }, { 0.15, 0.9 }, { 1, 0 } }
+	local spin_started = nil
+
+	local function keyframe(frames, progress)
+		for i = 2, #frames do
+			local from, to = frames[i - 1], frames[i]
+			if progress <= to[1] then
+				local t = (progress - from[1]) / (to[1] - from[1])
+				return from[2] + (to[2] - from[2]) * t * t * (3 - 2 * t)
+			end
+		end
+		return frames[#frames][2]
+	end
+
+	local function coin_fields()
+		local coin_type = manager.machine.ioport:token_to_input_type('COIN1')
+		local found = {}
+		for _, port in pairs(manager.machine.ioport.ports) do
+			for _, field in pairs(port.fields) do
+				if field.type == coin_type then found[#found + 1] = field end
+			end
+		end
+		return found
+	end
+
+	-- Read from the input devices: the ranked coin lock only hides the button from the game.
+	local function coin_down()
+		for _, field in ipairs(coin.fields) do
+			if manager.machine.input:seq_pressed(field:input_seq('standard')) then return true end
+		end
+		return false
+	end
+
+	local function poll_coin()
+		if not coin then return end
+		local down = coin_down()
+		local pressed = down and not coin.was_down
+		coin.was_down = down
+		if pressed and now() >= coin.ready_at then
+			coin.ready_at = now() + COIN_REPEAT_SECONDS
+			emit({ { 'ev', 'insert_coin' } })
+		end
+	end
 
 	-- Contador: dígito com 5,5% da altura da janela (mínimo 22 px), colados como no arcade.
 	local DIGIT_HEIGHT, MIN_DIGIT_PX, MARGIN, ADVANCE = 0.055, 22, 0.02, 0.82
@@ -101,6 +175,8 @@ return function(path, emit, env, hooks)
 				return nil
 			end
 		end
+		-- Optional: without them a new match starts with no coin spin.
+		for _, name in ipairs(COIN_TEXTURES) do loaded[name] = load_png(path .. '/caravana/' .. name .. '.png') end
 		return loaded
 	end
 
@@ -154,7 +230,7 @@ return function(path, emit, env, hooks)
 
 	function caravana.reset()
 		if not textures then configure() end
-		started_at, finished, result = nil, false, nil
+		started_at, finished, result, coin, spin_started = nil, false, nil, nil, nil
 		if textures then
 			free_texture(textures.position)
 			textures.position = nil
@@ -168,7 +244,16 @@ return function(path, emit, env, hooks)
 		if textures then
 			for _, t in pairs(textures) do free_texture(t) end
 		end
-		textures, started_at, finished, result = nil, nil, false, nil
+		textures, started_at, finished, result, coin, spin_started = nil, nil, false, nil, nil, nil
+	end
+
+	-- Client command coin_spin: a credit is about to be spent on a new match.
+	function caravana.spin_coin()
+		if not result or not textures then return end
+		for _, name in ipairs(COIN_TEXTURES) do
+			if not textures[name] then return end
+		end
+		spin_started = now()
 	end
 
 	-- A partida começou: o tempo começa a correr (uma vez por jogo aberto).
@@ -204,7 +289,11 @@ return function(path, emit, env, hooks)
 		end
 		-- O Client encerra a run aqui (os dados já foram colhidos) e deixa a janela aberta.
 		emit({ { 'ev', 'result' }, { 'title', title }, { 'survival_ms', survival_ms } })
-		if textures then emu.pause() end
+		if textures then
+			emu.pause()
+			-- A coin already held when the screen opens only counts after a release.
+			if hooks.is_ranked() then coin = { fields = coin_fields(), ready_at = now() + COIN_GRACE_SECONDS, was_down = true } end
+		end
 	end
 
 	-- Contador no canto superior direito.
@@ -313,6 +402,41 @@ return function(path, emit, env, hooks)
 		end
 	end
 
+	-- A square texture centered at (cx, cy), in window pixels.
+	local function draw_centered(container, tw, th, key, cx, cy, width, height, alpha)
+		local color = (math.floor(math.max(0, math.min(1, alpha)) * 255 + 0.5) << 24) | 0xffffff
+		container:draw_quad(textures[key].tex, (cx - width / 2) / tw, (cy - height / 2) / th,
+			(cx + width / 2) / tw, (cy + height / 2) / th, color)
+	end
+
+	-- true while the coin is on screen, in place of the result panel.
+	local function draw_coin_spin(container, tw, th)
+		if not spin_started then return false end
+		local elapsed = now() - spin_started
+		if elapsed > SPIN_SECONDS + SPIN_HOLD_SECONDS then
+			spin_started = nil
+			return false
+		end
+		local progress = math.min(1, elapsed / SPIN_SECONDS)
+		container:draw_box(0, 0, 1, 1, PANEL_BORDER, SPIN_SHADE)
+		local diameter = math.min(th * COIN_HEIGHT, tw * COIN_MAX_WIDTH)
+		local cx, cy = tw / 2, th / 2
+		local glow = diameter * 1.44 * keyframe(GLOW_SIZE, progress)
+		draw_centered(container, tw, th, 'coin_glow', cx, cy, glow, glow, keyframe(GLOW_ALPHA, progress))
+		-- Wind-up until 10%, then the turns slow down until the coin lands at 90%.
+		local turn = math.max(0, math.min(1, (progress - 0.10) / 0.80))
+		local facing = math.cos(math.rad(SPIN_DEGREES * (1 - (1 - turn) ^ 2)))
+		local size = diameter * keyframe(SIZE, progress)
+		draw_centered(container, tw, th, facing >= 0 and 'coin_front' or 'coin_back', cx,
+			cy + diameter * keyframe(LIFT, progress), size * math.max(COIN_EDGE, math.abs(facing)), size, 1)
+		local ring = (elapsed - RING_START) / RING_SECONDS
+		if ring > 0 and ring < 1 then
+			local around = diameter * 0.96 * (1 + 0.4 * ring)
+			draw_centered(container, tw, th, 'coin_ring', cx, cy, around, around, keyframe(RING_ALPHA, ring))
+		end
+		return true
+	end
+
 	-- A posição no ranking chega depois (arquivo que o Client grava); olha de tempos em tempos.
 	local position_check = 0
 	local function poll_position()
@@ -332,7 +456,8 @@ return function(path, emit, env, hooks)
 		if total then draw_counter(container, tw, th) end
 		if result then
 			poll_position()
-			draw_result(container, tw, th)
+			poll_coin()
+			if not draw_coin_spin(container, tw, th) then draw_result(container, tw, th) end
 		end
 	end
 
