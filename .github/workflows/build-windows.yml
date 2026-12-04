@@ -76,8 +76,11 @@ jobs:
           build_id=$(hash_of upstream.env src patches)
           plugin_id=$(hash_of plugins)
           echo "broadcast build id: $build_id, plugin id: $plugin_id"
-          printf '#define SHMUPX_ENGINE_BUILD_ID "%s"\n#define SHMUPX_PLUGIN_BUILD_ID "%s"\n' "$build_id" "$plugin_id" \
-            > mame/src/emu/shmupx_build_id.h
+          # Older builds whose recordings this one replays (replay-compat.txt, not part of the build id).
+          compatible=$(awk -v id="$build_id" '$1 == id { for (i = 2; i <= NF; i++) printf "%s%s", (i > 2 ? " " : ""), $i }' engine/replay-compat.txt)
+          echo "replay compatible build ids: ${compatible:-none}"
+          printf '#define SHMUPX_ENGINE_BUILD_ID "%s"\n#define SHMUPX_PLUGIN_BUILD_ID "%s"\n#define SHMUPX_ENGINE_COMPATIBLE_BUILD_IDS "%s"\n' \
+            "$build_id" "$plugin_id" "$compatible" > mame/src/emu/shmupx_build_id.h
 
       # Cache de compilação (ccache) entre builds: só o que mudou (patches, drivers) é recompilado.
       # Sem cabeçalho pré-compilado (PRECOMPILE=0), que o ccache não aproveita.

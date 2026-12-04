@@ -1,0 +1,190 @@
+In-game overlay: the plugin reads the text typed in the game window (in-game chat), changes
+control defaults and moves the game to another monitor or screen mode while it runs. The code is
+in src/emu/shmupx_overlay*; none of it touches emulation.
+
+diff --git a/scripts/src/emu.lua b/scripts/src/emu.lua
+index fcf876e..1e215ea 100644
+--- a/scripts/src/emu.lua
++++ b/scripts/src/emu.lua
+@@ -214,6 +214,8 @@ files {
+ 	MAME_DIR .. "src/emu/shmupx_netplay.h",
+ 	MAME_DIR .. "src/emu/shmupx_netplay_net.cpp",
+ 	MAME_DIR .. "src/emu/shmupx_netplay_net.h",
++	MAME_DIR .. "src/emu/shmupx_overlay.cpp",
++	MAME_DIR .. "src/emu/shmupx_overlay.h",
+ 	MAME_DIR .. "src/emu/save.h",
+ 	MAME_DIR .. "src/emu/schedule.cpp",
+ 	MAME_DIR .. "src/emu/schedule.h",
+diff --git a/src/emu/ioport.cpp b/src/emu/ioport.cpp
+index 53861ed..f2f6f2f 100644
+--- a/src/emu/ioport.cpp
++++ b/src/emu/ioport.cpp
+@@ -2115,6 +2115,24 @@ void ioport_manager::set_type_seq(ioport_type type, int player, input_seq_type s
+ }
+ 
+ 
++//-------------------------------------------------
++//  ShmupX: shmupx_set_type_default - controls
++//  changed while the game runs; a default is not
++//  saved to the cfg files
++//-------------------------------------------------
++
++void ioport_manager::shmupx_set_type_default(ioport_type type, int player, const input_seq &newseq) noexcept
++{
++	input_type_entry *const entry = m_type_to_entry[type][player];
++	if (entry)
++	{
++		entry->defseq(SEQ_TYPE_STANDARD) = newseq;
++		entry->set_seq(SEQ_TYPE_STANDARD, newseq);
++		entry->set_cfg(SEQ_TYPE_STANDARD, "");
++	}
++}
++
++
+ //-------------------------------------------------
+ //  type_pressed - return true if the sequence for
+ //  the given input type/player is pressed
+diff --git a/src/emu/ioport.h b/src/emu/ioport.h
+index 683d4af..21251eb 100644
+--- a/src/emu/ioport.h
++++ b/src/emu/ioport.h
+@@ -954,6 +954,8 @@ public:
+ 	ioport_group type_group(ioport_type type, int player) const noexcept;
+ 	const input_seq &type_seq(ioport_type type, int player = 0, input_seq_type seqtype = SEQ_TYPE_STANDARD) const noexcept;
+ 	void set_type_seq(ioport_type type, int player, input_seq_type seqtype, const input_seq &newseq) noexcept;
++	// ShmupX: new default (and current) sequence of a type, as the controller file sets it
++	void shmupx_set_type_default(ioport_type type, int player, const input_seq &newseq) noexcept;
+ 	static constexpr bool type_is_analog(ioport_type type) noexcept { return (type > IPT_ANALOG_FIRST && type < IPT_ANALOG_LAST); }
+ 	bool type_class_present(ioport_type_class inputclass) const noexcept;
+ 
+diff --git a/src/frontend/mame/luaengine.cpp b/src/frontend/mame/luaengine.cpp
+index 687d563..05edc50 100644
+--- a/src/frontend/mame/luaengine.cpp
++++ b/src/frontend/mame/luaengine.cpp
+@@ -28,6 +28,7 @@
+ #include "natkeyboard.h"
+ #include "screen.h"
+ #include "shmupx_broadcast.h"
++#include "shmupx_overlay.h"
+ #include "softlist.h"
+ #include "speaker.h"
+ #include "uiinput.h"
+@@ -917,6 +918,9 @@ void lua_engine::initialize()
+ 		};
+ 	emu["shmupx_revert_locks"] = [this] () { machine().options().revert_shmupx_locks(); };
+ 	emu["shmupx_broadcast_score"] = [] (double score) { shmupx_broadcast::report_score(int64_t(score)); };
++	emu["shmupx_typed_text"] = [] () { return shmupx_overlay::take_typed_text(); };
++	emu["shmupx_set_input_default"] = [this] (const char *type, const char *seq) { return shmupx_overlay::set_input_default(machine(), type, seq); };
++	emu["shmupx_set_display"] = [] (const char *monitor, bool fullscreen) { shmupx_overlay::request_display(monitor, fullscreen); };
+ 	emu["pause"] = [this] () { return machine().pause(); };
+ 	emu["unpause"] = [this] () { return machine().resume(); };
+ 	emu["step"] =
+diff --git a/src/frontend/mame/ui/ui.cpp b/src/frontend/mame/ui/ui.cpp
+index 3a0906e..0758501 100644
+--- a/src/frontend/mame/ui/ui.cpp
++++ b/src/frontend/mame/ui/ui.cpp
+@@ -31,6 +31,7 @@
+ 
+ #include "config.h"
+ #include "emuopts.h"
++#include "shmupx_overlay.h"
+ #include "mameopts.h"
+ #include "drivenum.h"
+ #include "fileio.h"
+@@ -1542,6 +1543,8 @@ void mame_ui_manager::process_ui_events()
+ 			break;
+ 
+ 		case ui_event::type::IME_CHAR:
++			// ShmupX: the plugin's in-game chat reads what is typed
++			shmupx_overlay::push_typed_char(event.ch);
+ 			if (use_natkbd)
+ 				machine().natkeyboard().post_char(event.ch);
+ 			break;
+diff --git a/src/osd/modules/osdwindow.h b/src/osd/modules/osdwindow.h
+index 06ae6fd..1384a46 100644
+--- a/src/osd/modules/osdwindow.h
++++ b/src/osd/modules/osdwindow.h
+@@ -80,6 +80,8 @@ public:
+ 	virtual osd_dim get_size_pixels() { return get_size(); }
+ 
+ 	osd_monitor_info *monitor() const { return m_monitor.get(); }
++	// ShmupX: the game moves to another monitor while running
++	void shmupx_set_monitor(const std::shared_ptr<osd_monitor_info> &monitor) { m_monitor = monitor; }
+ 	std::shared_ptr<osd_monitor_info> monitor_from_rect(const osd_rect *proposed) const;
+ 
+ 	emusync &sync() const { return m_sync; }
+diff --git a/src/osd/windows/window.cpp b/src/osd/windows/window.cpp
+index 2f48f12..1393e3e 100644
+--- a/src/osd/windows/window.cpp
++++ b/src/osd/windows/window.cpp
+@@ -19,6 +19,7 @@
+ // MAME headers
+ #include "emu.h"
+ #include "emusync.h"
++#include "shmupx_overlay.h"
+ #include "ui/uimain.h"
+ 
+ // MAMEOS headers
+@@ -524,6 +525,51 @@ static bool shmupx_double_click(HWND wnd, DWORD time, LPARAM lparam)
+ 
+ 
+ 
++//============================================================
++//  shmupx_apply_display
++//  ShmupX: another monitor, or window/fullscreen, asked while
++//  the game runs (emu.shmupx_set_display)
++//============================================================
++
++static void shmupx_apply_display(monitor_module &monitors, shmupx_overlay::display_request const &request)
++{
++	if (osd_common_t::window_list().empty())
++		return;
++	auto &window = dynamic_cast<win_window_info &>(*osd_common_t::window_list().front());
++
++	std::shared_ptr<osd_monitor_info> target;
++	for (auto const &monitor : monitors.list())
++		if (request.monitor.empty() ? monitor->is_primary() : (monitor->devicename() == request.monitor))
++			target = monitor;
++
++	if (target && window.monitor() && target->oshandle() != window.monitor()->oshandle())
++	{
++		// leave fullscreen on the old monitor, move the window, and enter fullscreen again below
++		if (!video_config.windowed)
++			winwindow_toggle_full_screen();
++		window.shmupx_set_monitor(target);
++
++		HWND const wnd = window.platform_window();
++		bool const maximized = IsZoomed(wnd);
++		if (maximized)
++			ShowWindow(wnd, SW_RESTORE);
++		RECT bounds;
++		GetWindowRect(wnd, &bounds);
++		osd_rect const work = target->usuable_position_size();
++		int const width = std::min<int>(bounds.right - bounds.left, work.width());
++		int const height = std::min<int>(bounds.bottom - bounds.top, work.height());
++		SetWindowPos(wnd, HWND_TOP,
++				work.left() + (work.width() - width) / 2, work.top() + (work.height() - height) / 2,
++				width, height, 0);
++		if (maximized)
++			ShowWindow(wnd, SW_MAXIMIZE);
++	}
++
++	if (request.fullscreen == bool(video_config.windowed))
++		winwindow_toggle_full_screen();
++}
++
++
+ //============================================================
+ //  winwindow_process_events
+ //  (main thread)
+@@ -647,6 +693,10 @@ void windows_osd_interface::process_events(bool ingame, bool nodispatch)
+ 	if (shmupx_toggle)
+ 		winwindow_toggle_full_screen();
+ 
++	shmupx_overlay::display_request shmupx_display;
++	if (shmupx_overlay::take_display_request(shmupx_display) && m_monitor_module)
++		shmupx_apply_display(*m_monitor_module, shmupx_display);
++
+ 	// update the cursor state after processing events
+ 	winwindow_update_cursor_state(machine());
+ }

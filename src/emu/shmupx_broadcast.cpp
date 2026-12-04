@@ -22,6 +22,7 @@
 #include "dirtc.h"
 #include "emuopts.h"
 #include "fileio.h"
+#include "input.h"
 #include "screen.h"
 
 #include "osdepend.h"
@@ -74,6 +75,11 @@ struct shmupx_analog_access
 #endif
 #ifndef SHMUPX_PLUGIN_BUILD_ID
 #define SHMUPX_PLUGIN_BUILD_ID "dev"
+#endif
+// older build ids whose emulation is identical to this one (replay-compat.txt, build workflow),
+// separated by spaces
+#ifndef SHMUPX_ENGINE_COMPATIBLE_BUILD_IDS
+#define SHMUPX_ENGINE_COMPATIBLE_BUILD_IDS ""
 #endif
 
 namespace shmupx_broadcast {
@@ -162,6 +168,22 @@ uint64_t engine_build()
 uint64_t plugin_build()
 {
 	return fnv1a64(SHMUPX_PLUGIN_BUILD_ID);
+}
+
+// a recording of this build, or of an earlier one with the same emulation
+bool replays_on_this_build(uint64_t recorded)
+{
+	if (recorded == engine_build())
+		return true;
+	std::string const ids = SHMUPX_ENGINE_COMPATIBLE_BUILD_IDS;
+	for (size_t at = 0; at < ids.size(); )
+	{
+		size_t const end = std::min(ids.find(' ', at), ids.size());
+		if (end > at && recorded == fnv1a64(ids.substr(at, end - at)))
+			return true;
+		at = end + 1;
+	}
+	return false;
 }
 
 // every ROM region, in name order (the same data on both sides or nothing matches)
@@ -598,7 +620,12 @@ void spectator_wait(Ready ready, const char *state, bool pump)
 		if (pump && now - last_pump >= osd_ticks_per_second() / 60)
 		{
 			last_pump = now;
-			s.machine->osd().update(true);
+			// input_update is what dispatches the window's messages: without it Windows marks the
+			// viewer's window as not responding and it cannot even be closed
+			s.machine->osd().input_update(false);
+			s.machine->osd().update(false);
+			if (s.machine->input().code_pressed(s.machine->input().code_from_token("KEYCODE_ESC")))
+				s.machine->schedule_exit();
 		}
 		io::sleep_ms(5);
 	}
@@ -662,9 +689,10 @@ void spectator_prepare(bool pump)
 		spectator_on_end();
 		if (g_exit_at_end)
 			s.machine->schedule_exit();
-		// the picture stays on the last frame until the window closes
-		else if (pump)
-			spectator_wait([] { return false; }, nullptr, true);
+		// the picture stays on the last frame: paused, MAME's own loop keeps the window answering,
+		// redrawing and closing with Esc
+		else if (!s.machine->paused())
+			s.machine->pause();
 		return;
 	}
 	if (s.next >= s.synced)
@@ -747,7 +775,7 @@ void spectator_armed(const std::string &path)
 		return;
 	stream_header const &t = s.theirs;
 	stream_header const &m = s.mine;
-	if (t.protocol != PROTOCOL_VERSION || t.engine_build != m.engine_build)
+	if (t.protocol != PROTOCOL_VERSION || !replays_on_this_build(t.engine_build))
 		return spectator_fail("version_mismatch");
 	if (t.game != m.game)
 		return spectator_fail("game_mismatch");
@@ -900,6 +928,9 @@ void spectator_override_port(ioport_port &port)
 void spectator_frame_latched(running_machine &machine)
 {
 	spectator &s = *g_spectator;
+	// paused on the last frame: a latch after the viewer unpauses changes nothing
+	if (s.ended)
+		return;
 	if (s.check_score && g_score != s.expected_score)
 	{
 		emit("\"event\":\"desync\",\"frame\":%u,\"score\":%s,\"player_score\":%s", s.next, std::to_string(g_score).c_str(), std::to_string(s.expected_score).c_str());

@@ -74,6 +74,10 @@ A recording stays watchable across releases as long as the emulation is the same
 or `patches` change the build id, and a regenerated start state only affects its own game. The plugin and its
 maps must therefore never write emulated memory or read addresses with side effects.
 
+A change to `src` or `patches` that leaves the emulation untouched (the viewer's window, the in-game
+overlay) can keep the earlier recordings watchable: `replay-compat.txt` maps a build id to the older
+ids it replays. The line names the new build, so the next change drops it until someone confirms again.
+
 A viewer whose build, ROMs, start state, options, port count or frame period differ stops with
 `version_mismatch`, `rom_mismatch`, `start_state_mismatch`, `options_mismatch` or `game_mismatch`; the
 Client tells the player in plain words to update (or that the match cannot be watched).
@@ -114,7 +118,8 @@ second of `SYNC` records.
    (there are no keyframes to recover from; the Client says the match cannot be followed). When the stream
    was recorded with another plugin id, a map may read the score differently, so the comparison is off
    (`score_check_off`) and `ended` still reports both final scores.
-5. At `END` it shows the last frame (`ended`, with both scores) until the window closes.
+5. At `END` it pauses on the last frame (`ended`, with both scores) until the window closes. While it
+   waits for data and after the end the window keeps answering, and Esc closes it.
 
 A late joiner replays the whole match from frame 0 in fast forward. Viewer-made keyframes are a later
 phase, only if catch-up on the heaviest boards turns out too slow.
