@@ -1,3 +1,4 @@
 dist/
 mame/
 *.zip
+__pycache__/
