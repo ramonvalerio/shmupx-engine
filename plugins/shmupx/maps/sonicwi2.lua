@@ -8,6 +8,8 @@ return {
 		-- Naves de reserva: 2 no começo, desce a cada morte; -1 quando a última nave cai
 		-- (também -1 na escolha de nave, antes de a partida começar).
 		lives = { addr = 0x10e43f, type = "s8" },
+		-- Bomb stock of player 1: 2 at the start, one less per bomb, one more per bomb item.
+		bombs = { addr = 0x10e457, type = "u8" },
 		-- Estado do jogo: 3 com a nave em jogo (2/16 na escolha de nave, 0/16 no continue).
 		state = { addr = 0x10f20d, type = "u8" },
 		-- Fase: conta também as telas entre fases; 19 é a última (a sala do olho, com o chefe final).
@@ -22,6 +24,8 @@ return {
 			[4] = "F-14", [5] = "F-117", [6] = "Rafale", [7] = "Sea Harrier FRS.2",
 		} },
 	},
+	-- Dying puts the stock back to 2 about half a second after the life is lost.
+	bomb_refill = { stock = 2, frames = 60 },
 	-- Começo da run: partida da BIOS (não a demonstração) com a nave em jogo.
 	starts = function(v) return v.mode == 2 and v.state == 3 and v.lives >= 0 end,
 	-- Ao apertar start, a BIOS entra em partida com o estado da demonstração ainda em 3 por alguns quadros.

@@ -305,6 +305,7 @@ end
 function shmupx.startplugin()
 	local fields, starts, playing, gameover, frame, running = nil, nil, nil, nil, 0, false
 	local ship, last_ship, progress, stage_reached, cleared, was_cleared
+	local bomb_refill
 	local is_ranked = false
 	-- starts precisa valer por start_frames quadros seguidos (descarta valores de transição de tela)
 	local start_frames, start_count = 10, 0
@@ -319,6 +320,7 @@ function shmupx.startplugin()
 		start_frames, start_count = map and map.start_frames or 10, 0
 		gameover = map and map.gameover or nil
 		ship, last_ship = map and map.ship or nil, nil
+		bomb_refill = map and map.bomb_refill or nil
 		progress, stage_reached = map and map.progress or nil, nil
 		cleared, was_cleared = map and map.cleared or nil, false
 		cleared_frames, cleared_count = map and map.cleared_frames or 1, 0
@@ -371,13 +373,18 @@ function shmupx.startplugin()
 		if was_cleared then end_run('gameover', at_frame, true) else end_run('abort', at_frame) end
 	end
 
-	-- Bombas usadas: o mapa pode ter o campo `bombs` (estoque de bombas). Cada queda do estoque sem
-	-- perda de vida no mesmo quadro é uma bomba usada (morrer pode devolver o estoque ao padrão).
-	local bombs_used, last_bombs, last_lives = 0, nil, nil
+	-- Bombs used: a map may have a `bombs` field (the bomb stock). Every drop of the stock without a
+	-- lost life in the same frame is a bomb used, since dying may refill the stock. A game that refills
+	-- some frames after the death says so in `bomb_refill = { stock = n, frames = n }`: a stock that
+	-- goes back to `stock` within `frames` of a death is the refill, not a use.
+	local bombs_used, last_bombs, last_lives, died_at = 0, nil, nil, nil
 	local function track_bombs()
 		local bombs, lives = values.bombs, values.lives
 		if bombs == nil then return end
-		if last_bombs ~= nil and bombs < last_bombs and (last_lives == nil or lives == nil or lives >= last_lives) then
+		local lost_life = lives ~= nil and last_lives ~= nil and lives < last_lives
+		if lost_life then died_at = frame end
+		local refilled = bomb_refill ~= nil and died_at ~= nil and bombs == bomb_refill.stock and frame - died_at <= bomb_refill.frames
+		if last_bombs ~= nil and bombs < last_bombs and not lost_life and not refilled then
 			bombs_used = bombs_used + (last_bombs - bombs)
 			send_field('bombs_used', bombs_used)
 		end
@@ -483,7 +490,8 @@ function shmupx.startplugin()
 			running, start_count, was_cleared, cleared_count = true, 0, false, 0
 			run_emu, run_ticks = emu.time(), emu.osd_ticks()
 			lives_lost, prev_lives = values.lives ~= nil and 0 or nil, values.lives
-			bombs_used, last_bombs, last_lives, last_ship, stage_reached = 0, nil, nil, nil, nil
+			bombs_used, last_bombs, last_lives, died_at = 0, nil, nil, nil
+			last_ship, stage_reached = nil, nil
 			if values.bombs ~= nil then send_field('bombs_used', 0) end
 			emit({ { 'ev', 'run_start' }, { 'frame', frame - start_frames + 1 } })
 			if caravana then caravana.start() end
