@@ -48,9 +48,17 @@ return function(path, emit)
 		return emu.osd_ticks() / emu.osd_ticks_per_second()
 	end
 
+	-- key codes by token, parsed once: F1 is checked on every frame
+	local codes = {}
+
 	local function key_down(token)
 		local input = manager.machine.input
-		return input:code_pressed(input:code_from_token(token))
+		local code = codes[token]
+		if not code then
+			code = input:code_from_token(token)
+			codes[token] = code
+		end
+		return input:code_pressed(code)
 	end
 
 	local function set_keyboard(enabled)
@@ -224,6 +232,11 @@ return function(path, emit)
 
 	-- drawing
 
+	local function last_lines(lines, count)
+		while #lines > count do table.remove(lines, 1) end
+		return lines
+	end
+
 	-- words of `text` in lines no wider than `width` (fraction of the window)
 	local function wrap(text, width)
 		local ui = manager.ui
@@ -264,12 +277,15 @@ return function(path, emit)
 		return top
 	end
 
-	local function last_lines(lines, count)
-		while #lines > count do table.remove(lines, 1) end
-		return lines
+	-- a message wrapped once per window shape, not on every frame
+	local function message_lines(message, shape)
+		if message.shape ~= shape then
+			message.shape, message.lines = shape, last_lines(wrap(message.text, CHAT_WIDTH), MAX_LINES)
+		end
+		return message.lines
 	end
 
-	local function draw_chat(container)
+	local function draw_chat(container, shape)
 		local time = now()
 		local gap = manager.ui.line_height * 0.25
 		local bottom = 1 - MARGIN
@@ -290,7 +306,7 @@ return function(path, emit)
 		for i = #messages, 1, -1 do
 			local message = messages[i]
 			if shown >= MAX_VISIBLE or (not open and time - message.at >= MESSAGE_SECONDS) then break end
-			bottom = draw_block(container, last_lines(wrap(message.text, CHAT_WIDTH), MAX_LINES), bottom, message.color, PANEL) - gap
+			bottom = draw_block(container, message_lines(message, shape), bottom, message.color, PANEL) - gap
 			shown = shown + 1
 		end
 	end
@@ -321,7 +337,7 @@ return function(path, emit)
 		if target.width <= 0 or target.height <= 0 then return end
 		local container = manager.machine.render.ui_container
 		if viewers > 0 then draw_viewers(container, target.width, target.height) end
-		if netplay then draw_chat(container) end
+		if netplay then draw_chat(container, target.width * 100000 + target.height) end
 	end
 
 	-- a game started (also after a switch in the same window); `watching`: a broadcast being watched
