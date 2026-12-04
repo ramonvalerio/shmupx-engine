@@ -57,6 +57,8 @@
 -- A leitura fica numa thread do Lua, parada na entrada padrão: nada custa ao jogo. Sem entrada (um
 -- Client antigo, um atalho), a thread termina na hora.
 --
+-- Overlay (overlay.lua): controls, monitor, spectator count and online co-op chat over the game.
+--
 -- Custo por quadro: algumas leituras de memória e comparações, sem alocação quando nada muda.
 local exports = {
 	name = 'shmupx',
@@ -69,6 +71,7 @@ local shmupx = exports
 
 local frame_subscription, reset_subscription, stop_subscription, capture_subscription
 local caravana
+local overlay
 
 -- Variáveis SHMUPX_* do jogo: as do processo ou, depois de uma troca de jogo, as do comando.
 local env_override = nil
@@ -274,6 +277,25 @@ local function switch_game(fields)
 	emu.start(rom)
 end
 
+-- Commands of the in-game overlay (overlay.lua)
+local function overlay_command(name, fields)
+	if name == 'viewers' then
+		overlay.set_viewers(fields[1])
+	elseif name == 'controls' then
+		overlay.set_controls(fields)
+	elseif name == 'display' then
+		overlay.set_display(fields)
+	elseif name == 'chat' then
+		overlay.chat_message(fields[1], fields[2] or '', fields[3])
+	elseif name == 'chat_voice' then
+		overlay.chat_voice(fields[1])
+	elseif name == 'chat_note' then
+		overlay.chat_note(fields[1])
+	elseif name == 'chat_labels' then
+		overlay.chat_labels(fields[1], fields[2])
+	end
+end
+
 local COMMAND_READER = [[
 local line = io.read('l')
 if line == nil then return 'SHMUPX_EOF' end
@@ -301,6 +323,8 @@ local function start_commands()
 				manager.machine:popmessage(fields[2])
 			elseif fields[1] == 'coin_spin' and caravana then
 				caravana.spin_coin()
+			elseif overlay then
+				overlay_command(table.remove(fields, 1), fields)
 			end
 		end
 		reader:start(COMMAND_READER)
@@ -414,6 +438,11 @@ function shmupx.startplugin()
 	})
 	if caravana then emu.register_frame_done(caravana.draw) end
 
+	-- what the Client shows and changes over the running game
+	overlay = dofile(shmupx.path .. '/overlay.lua')(shmupx.path, emit)
+	emu.register_frame_done(overlay.draw)
+	emu.register_periodic(overlay.update)
+
 	reset_subscription = emu.add_machine_reset_notifier(function ()
 		close_run(frame)
 		frame, running, start_count = 0, false, 0
@@ -430,6 +459,7 @@ function shmupx.startplugin()
 		is_ranked = ranked()
 		local watching = manager.options.entries['shmupx_broadcast_in']
 		silent = watching ~= nil and watching:value() ~= ''
+		overlay.reset(silent)
 		-- Depois de saber se a partida é ranked: as imagens do cartão só carregam no ranked ou no Caravan.
 		if caravana then caravana.reset() end
 		local state_file = io.open('states/' .. rom .. '/shmupx_ranked.sta', 'rb')
@@ -519,6 +549,7 @@ function shmupx.startplugin()
 		emit({ { 'ev', 'stop' }, { 'frame', frame } })
 		-- As imagens eram da máquina que fechou; o próximo jogo (troca) carrega as dele.
 		if caravana then caravana.stop() end
+		overlay.stop()
 		use_map(nil)
 	end)
 
