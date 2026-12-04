@@ -100,7 +100,7 @@ enum packet_type : uint8_t
 };
 
 enum class run_mode { NONE, SYNCTEST, NET };
-enum class phase_t { CONNECTING, SYNC_SEND, SYNC_RECV, RUNNING, ENDED };
+enum class phase_t { CONNECTING, SYNC_SEND, SYNC_RECV, RUNNING, SOLO, ENDED };   // SOLO: the partner left, the match goes on here
 enum xfer_purpose : uint8_t { XFER_INITIAL = 1, XFER_RESYNC = 2 };
 
 
@@ -571,6 +571,28 @@ void end_session(const char *reason)
 	emit("\"event\":\"ended\",\"reason\":\"%s\",\"frame\":%d", reason, g.frame);
 	g.phase = phase_t::ENDED;
 	g.machine->schedule_exit();
+}
+
+// The partner closed the game or stopped answering. A match already being played is not over: it goes
+// on in this PC alone, and the window only closes when this player closes it. Before the first frame
+// there is no match to keep, so the session ends.
+void partner_gone(const char *reason)
+{
+	if (g.mode != run_mode::NET || g.phase == phase_t::SOLO || g.phase == phase_t::ENDED)
+		return;
+	if (g.phase != phase_t::RUNNING)
+	{
+		end_session(reason);
+		return;
+	}
+	emit("\"event\":\"partner_gone\",\"reason\":\"%s\",\"frame\":%d", reason, g.frame);
+	g.phase = phase_t::SOLO;
+	// nothing left to keep in step with: the frames already shown stand, without a last rollback
+	g.first_mispredicted = -1;
+	g.resync_wanted = -1;
+	g.xout = transfer_out();
+	g.xin = transfer_in();
+	net::close();
 }
 
 
@@ -1707,11 +1729,11 @@ void poll(running_machine &machine)
 		case PKT_STATE_DONE: handle_state_done(r); break;
 		case PKT_BYE:
 			if (g.heard_peer)
-				end_session("partner_left");
+				partner_gone("partner_left");
 			break;
 		default: break;
 		}
-		if (g.phase == phase_t::ENDED)
+		if (g.phase == phase_t::SOLO || g.phase == phase_t::ENDED)
 			return;
 	}
 }
@@ -1760,7 +1782,7 @@ void check_timeouts()
 	}
 	uint32_t const silent = now - g.last_recv_ms;
 	if (silent > DISCONNECT_MS)
-		end_session("timeout");
+		partner_gone("timeout");
 	else if (silent > UNSTABLE_MS && !g.unstable_reported)
 	{
 		g.unstable_reported = true;
@@ -1886,9 +1908,27 @@ void net_running(running_machine &machine)
 	report_stats();
 }
 
+// One frame without the partner: this player keeps their side (the host is player 1, the guest player
+// 2) with the same controls, and the partner's controls stay released. No prediction, no input delay.
+void solo_frame(running_machine &machine)
+{
+	uint16_t const mine = g.autoinput ? auto_input(g.frame, g.slot) : sample_local(machine);
+	latch(machine, g.slot == 0 ? mine : 0, g.slot == 0 ? 0 : mine);
+	emulate_frame(machine, false);
+	g.frame++;
+}
+
 void net_iteration(running_machine &machine)
 {
+	if (g.phase == phase_t::SOLO)
+	{
+		solo_frame(machine);
+		return;
+	}
 	poll(machine);
+	// the partner may have just left: the next step is already a solo frame
+	if (g.phase == phase_t::SOLO)
+		return;
 	if (g.phase == phase_t::ENDED)
 	{
 		pump_window();
@@ -1896,7 +1936,7 @@ void net_iteration(running_machine &machine)
 		return;
 	}
 	check_timeouts();
-	if (g.phase == phase_t::ENDED)
+	if (g.phase == phase_t::SOLO || g.phase == phase_t::ENDED)
 		return;
 
 	switch (g.phase)
@@ -2255,7 +2295,7 @@ void stop(running_machine &machine)
 	emit_profile(machine);
 	if (g.mode == run_mode::NET)
 	{
-		if (g.heard_peer && g.phase != phase_t::ENDED)
+		if (g.heard_peer && g.phase != phase_t::SOLO && g.phase != phase_t::ENDED)
 		{
 			for (int i = 0; i < 3; i++)
 			{

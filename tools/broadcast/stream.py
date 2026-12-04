@@ -14,6 +14,7 @@ from pathlib import Path
 
 MAGIC = b"SXBR"
 FIXED_HEADER_BYTES = 64
+PLUGIN_BUILD_OFFSET = 40
 RTC_REGISTERS = 7
 RECORD_PORTS, RECORD_SCORE, RECORD_SYNC, RECORD_END = 1, 2, 3, 4
 END_REASONS = {0: "game_closed", 1: "ring_overflow", 2: "write_failed"}
@@ -23,6 +24,7 @@ END_REASONS = {0: "game_closed", 1: "ring_overflow", 2: "write_failed"}
 class Header:
     protocol: int
     engine_build: int
+    plugin_build: int
     rom_hash: int
     start_state_hash: int
     options_hash: int
@@ -50,12 +52,13 @@ def parse_header(data: bytes) -> Header:
     protocol, total = struct.unpack_from("<HH", data, 4)
     engine_build, rom_hash, start_state_hash, options_hash, port_count = struct.unpack_from("<QIIIH", data, 8)
     (frame_attoseconds,) = struct.unpack_from("<Q", data, 32)
+    (plugin_build,) = struct.unpack_from("<Q", data, PLUGIN_BUILD_OFFSET)
     name_length = data[FIXED_HEADER_BYTES]
     game = data[FIXED_HEADER_BYTES + 1 : FIXED_HEADER_BYTES + 1 + name_length].decode("ascii")
     clocks_at = FIXED_HEADER_BYTES + 1 + name_length
     clocks = data[clocks_at]
     rtc_registers = list(struct.unpack_from(f"<{clocks * RTC_REGISTERS}i", data, clocks_at + 1))
-    return Header(protocol, engine_build, rom_hash, start_state_hash, options_hash, port_count,
+    return Header(protocol, engine_build, plugin_build, rom_hash, start_state_hash, options_hash, port_count,
                   frame_attoseconds, game, rtc_registers, data[:total])
 
 
@@ -162,7 +165,7 @@ def command_info(args: argparse.Namespace) -> int:
     fps = 1e18 / header.frame_attoseconds if header.frame_attoseconds else 60.0
     end = [r for r in records if r.type == RECORD_END]
     scores = [r.score for r in records if r.type == RECORD_SCORE]
-    print(f"game {header.game}, protocol {header.protocol}, build {header.engine_build:016x}")
+    print(f"game {header.game}, protocol {header.protocol}, build {header.engine_build:016x}, plugin {header.plugin_build:016x}")
     print(f"rom {header.rom_hash:08x}, start state {header.start_state_hash:08x}, options {header.options_hash:08x}, "
           f"{header.port_count} ports, {fps:.4f} Hz")
     for i in range(0, len(header.rtc_registers), RTC_REGISTERS):
@@ -189,7 +192,10 @@ def command_alter(args: argparse.Namespace) -> int:
             ports[i * 2 + 1] ^= args.xor_mask
         values[frame] = (ports, score)
     end = [r for r in records if r.type == RECORD_END]
-    args.output.write_bytes(encode(header, values, 6, end[-1].reason if end else None))
+    altered = bytearray(encode(header, values, 6, end[-1].reason if end else None))
+    if args.other_plugin:
+        struct.pack_into("<Q", altered, PLUGIN_BUILD_OFFSET, header.plugin_build ^ 1)
+    args.output.write_bytes(altered)
     print(f"altered frames {first}..{last} (digital ^ 0x{args.xor_mask:x}) -> {args.output}")
     return 0
 
@@ -205,6 +211,8 @@ def main() -> int:
     alter.add_argument("--from-frame", type=int, required=True)
     alter.add_argument("--to-frame", type=int, required=True)
     alter.add_argument("--xor-mask", type=lambda v: int(v, 0), default=0xFFFF)
+    alter.add_argument("--other-plugin", action="store_true",
+                       help="mark the stream as recorded with another plugin (no score check)")
     args = parser.parse_args()
     return {"info": command_info, "alter": command_alter}[args.command](args)
 

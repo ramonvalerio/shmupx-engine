@@ -58,7 +58,8 @@ enum end_reason : uint8_t
 struct stream_header
 {
 	uint16_t protocol = PROTOCOL_VERSION;
-	uint64_t engine_build = 0;      // emulation-relevant build id (sources, patches, plugin)
+	uint64_t engine_build = 0;      // emulation build id (upstream tag, sources, patches)
+	uint64_t plugin_build = 0;      // id of the plugin that read the score; it never changes emulation
 	uint32_t rom_hash = 0;          // every ROM region of the system
 	uint32_t start_state_hash = 0;  // the start state file the match began from
 	uint32_t options_hash = 0;      // launch options that change emulation
@@ -98,6 +99,7 @@ inline void encode_header(const stream_header &h, std::vector<uint8_t> &out)
 	put_u16(out, h.port_count);
 	put_u16(out, 0);
 	put_u64(out, h.frame_attoseconds);
+	put_u64(out, h.plugin_build);
 	out.resize(start + FIXED_HEADER_BYTES, 0);
 	out.push_back(uint8_t(name));
 	out.insert(out.end(), h.game.begin(), h.game.begin() + name);
@@ -131,6 +133,7 @@ inline parse_result decode_header(const uint8_t *data, size_t size, stream_heade
 	h.options_hash = get_u32(data + 24);
 	h.port_count = get_u16(data + 28);
 	h.frame_attoseconds = get_u64(data + 32);
+	h.plugin_build = get_u64(data + 40);
 	size_t const name = data[FIXED_HEADER_BYTES];
 	size_t const clocks_at = FIXED_HEADER_BYTES + 1 + name;
 	if (clocks_at + 1 > total)

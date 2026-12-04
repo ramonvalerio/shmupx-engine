@@ -53,8 +53,18 @@ Linhas `SHMUPX_NETPLAY {json}` na saída padrão:
 - `connecting`, `connected` (`peer`, `rtt`), `state_send`, `running` (`delay`, `rtt`);
 - `stats` a cada 5 s: `rtt`, `rollbacks`, `resimulated`, `max_rollback`, `stall_ms`, `desyncs`, `ahead`;
 - `unstable` / `stable` (sem pacotes há 2,5 s), `desync` e `resynced`;
-- `ended` com `reason`: `partner_left`, `timeout`, `connect_failed`, `version_mismatch`, `rom_mismatch`,
-  `local_exit`, `no_save_state` e outros; `summary` no fim.
+- `partner_gone` com `reason` (`partner_left` ou `timeout`): o parceiro saiu no meio da partida e o jogo
+  segue neste PC (abaixo);
+- `ended` com `reason`: `partner_left` e `timeout` (só antes do primeiro quadro), `connect_failed`,
+  `version_mismatch`, `rom_mismatch`, `local_exit`, `no_save_state` e outros; `summary` no fim.
+
+## Quando um dos dois sai
+
+A janela de um jogador só fecha quando ele mesmo fecha o jogo. Se o parceiro fecha a janela (aviso `BYE`)
+ou para de responder por 15 s no meio da partida, quem ficou continua jogando no mesmo lado (o anfitrião
+como jogador 1, o convidado como jogador 2), com os mesmos controles, sem previsão, rollback nem atraso de
+entrada; os controles de quem saiu ficam soltos. As travas da dupla continuam (sem menu, pausa ou save
+state). Fechar a janela depois disso encerra o motor normalmente, sem `ended`.
 
 ## Certificação de um jogo
 

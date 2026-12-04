@@ -276,6 +276,18 @@ class Guard:
         if not detected:
             self.fail(game, f"desync: altered inputs from frame {first} were not detected ({desync.events[-3:]})")
         print(f"  altered: {out['altered_stream']}", flush=True)
+
+        # the same stream marked as recorded with another plugin: it must play to the end, unchecked
+        other = self.work / game / "other_plugin.bin"
+        subprocess.run([sys.executable, str(HERE / "stream.py"), "alter", str(source), str(other), "--other-plugin",
+                        "--from-frame", str(first), "--to-frame", str(first + 1800)], check=True, stdout=subprocess.DEVNULL)
+        unchecked, _ = self.viewer(game, "viewer_other_plugin", ["--all"], other)
+        seen = {e.get("event") for e in unchecked.events}
+        out["other_plugin"] = {"score_check_off": "score_check_off" in seen, "ended": "ended" in seen,
+                               "desync": "desync" in seen}
+        if "score_check_off" not in seen or "ended" not in seen or "desync" in seen:
+            self.fail(game, f"other plugin: the viewer must play to the end without a score check ({unchecked.events[-3:]})")
+        print(f"  other plugin: {out['other_plugin']}", flush=True)
         return out
 
     # ------------------------------------------------------------------ pacing

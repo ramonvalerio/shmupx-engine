@@ -25,6 +25,10 @@ como o campo `ship` e aparece na coluna NAVE / TIPO do ranking. Para achar os en
 `progress(v)` (opcional) devolve a fase em que o jogador está (1 = a primeira); o Client recebe a mais longe
 (`stage_reached`) e mostra "Stage N" na coluna PROGRESSO do Hi-Score quando a run não é 1CC.
 
+Campo `bombs` (estoque de bombas): o plugin conta cada queda do estoque sem perda de vida no mesmo quadro
+(`bombs_used`). Jogo que repõe o estoque alguns quadros depois da morte: `bomb_refill = { stock = 2, frames = 60 }`
+(voltar a `stock` até `frames` quadros depois da morte é reposição, não bomba usada).
+
 `playing(v)` (opcional): a partida está em andamento; quando deixa de valer sem game over, a run termina como `abort`.
 `starts(v)` (opcional, padrão `playing`): a run começa. `cleared(v)` (opcional): o jogo foi zerado (fim do 1º loop);
 depois disso, sair da partida é o fim normal da run (`gameover` com `cleared`).
