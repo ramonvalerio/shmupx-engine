@@ -25,6 +25,7 @@ namespace {
 constexpr size_t MAX_TYPED_BYTES = 1024;
 
 std::string g_typed;
+std::string g_shown_monitor;
 display_request g_display;
 bool g_display_pending = false;
 
@@ -76,6 +77,16 @@ bool take_display_request(display_request &request)
 	g_display_pending = false;
 	request = g_display;
 	return true;
+}
+
+void report_shown_monitor(std::string monitor)
+{
+	g_shown_monitor = std::move(monitor);
+}
+
+std::string take_shown_monitor()
+{
+	return std::exchange(g_shown_monitor, std::string());
 }
 
 } // namespace shmupx_overlay

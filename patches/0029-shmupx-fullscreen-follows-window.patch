@@ -1,0 +1,114 @@
+diff --git a/src/frontend/mame/luaengine.cpp b/src/frontend/mame/luaengine.cpp
+index 05edc50..c0c7092 100644
+--- a/src/frontend/mame/luaengine.cpp
++++ b/src/frontend/mame/luaengine.cpp
+@@ -920,6 +920,7 @@ void lua_engine::initialize()
+ 	emu["shmupx_broadcast_score"] = [] (double score) { shmupx_broadcast::report_score(int64_t(score)); };
+ 	emu["shmupx_typed_text"] = [] () { return shmupx_overlay::take_typed_text(); };
+ 	emu["shmupx_set_input_default"] = [this] (const char *type, const char *seq) { return shmupx_overlay::set_input_default(machine(), type, seq); };
++	emu["shmupx_shown_monitor"] = [] () { return shmupx_overlay::take_shown_monitor(); };
+ 	emu["shmupx_set_display"] = [] (const char *monitor, bool fullscreen) { shmupx_overlay::request_display(monitor, fullscreen); };
+ 	emu["pause"] = [this] () { return machine().pause(); };
+ 	emu["unpause"] = [this] () { return machine().resume(); };
+diff --git a/src/osd/windows/window.cpp b/src/osd/windows/window.cpp
+index 1393e3e..7ee2fc7 100644
+--- a/src/osd/windows/window.cpp
++++ b/src/osd/windows/window.cpp
+@@ -91,6 +91,9 @@ static HWND shmupx_fullscreen_z_order(running_machine &machine)
+ // continua com a mesma janela, sem ela sumir e outra aparecer.
+ static HWND s_shmupx_kept_window = nullptr;
+ 
++// ShmupX: the game window moved or was resized; process_events checks which monitor shows it now
++static bool s_shmupx_window_moved = false;
++
+ // minimum window dimension
+ #define MIN_WINDOW_DIMX                 200
+ #define MIN_WINDOW_DIMY                 50
+@@ -570,6 +573,47 @@ static void shmupx_apply_display(monitor_module &monitors, shmupx_overlay::displ
+ }
+ 
+ 
++//============================================================
++//  shmupx_follow_window
++//  ShmupX: the borderless game stays on the monitor that shows
++//  most of its window, also in fullscreen, and the plugin is
++//  told when that monitor changes
++//============================================================
++
++static void shmupx_follow_window(monitor_module &monitors, running_machine &machine)
++{
++	if (osd_common_t::window_list().empty() || !shmupx_borderless(machine))
++		return;
++	auto &window = dynamic_cast<win_window_info &>(*osd_common_t::window_list().front());
++	HWND const wnd = window.platform_window();
++	if (!wnd || !window.monitor() || !IsWindowVisible(wnd) || IsIconic(wnd))
++		return;
++
++	auto const handle = std::uintptr_t(MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST));
++	std::shared_ptr<osd_monitor_info> target;
++	for (auto const &monitor : monitors.list())
++		if (std::uintptr_t(monitor->oshandle()) == handle)
++			target = monitor;
++	if (!target)
++		return;
++
++	// the monitor shown before the first move is the one the game was opened on
++	static std::string shown;
++	if (shown.empty())
++		shown = window.monitor()->devicename();
++
++	// a fullscreen window moved by Windows (Win+Shift+arrow) covers the whole new monitor
++	if (window.fullscreen() && std::uintptr_t(window.monitor()->oshandle()) != handle)
++		shmupx_apply_display(monitors, { target->devicename(), true });
++
++	if (shown != target->devicename())
++	{
++		shown = target->devicename();
++		shmupx_overlay::report_shown_monitor(shown);
++	}
++}
++
++
+ //============================================================
+ //  winwindow_process_events
+ //  (main thread)
+@@ -697,6 +741,13 @@ void windows_osd_interface::process_events(bool ingame, bool nodispatch)
+ 	if (shmupx_overlay::take_display_request(shmupx_display) && m_monitor_module)
+ 		shmupx_apply_display(*m_monitor_module, shmupx_display);
+ 
++	// not while the mouse still holds the window
++	if (s_shmupx_window_moved && m_monitor_module && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
++	{
++		s_shmupx_window_moved = false;
++		shmupx_follow_window(*m_monitor_module, machine());
++	}
++
+ 	// update the cursor state after processing events
+ 	winwindow_update_cursor_state(machine());
+ }
+@@ -1540,6 +1591,11 @@ LRESULT CALLBACK win_window_info::video_window_proc(HWND wnd, UINT message, WPAR
+ 		InvalidateRect(wnd, nullptr, FALSE);
+ 		break;
+ 
++	// ShmupX: see shmupx_follow_window
++	case WM_WINDOWPOSCHANGED:
++		s_shmupx_window_moved = true;
++		return DefWindowProc(wnd, message, wparam, lparam);
++
+ 	// get min/max info: set the minimum window size
+ 	case WM_GETMINMAXINFO:
+ 		{
+@@ -2118,6 +2174,13 @@ void win_window_info::set_fullscreen(int fullscreen)
+ 	// if we're in the right state, punt
+ 	if (this->fullscreen() == fullscreen)
+ 		return;
++
++	// ShmupX: borderless fullscreen opens on the monitor that shows most of the window, as maximizing
++	// does (asked while still in window mode, monitor_from_rect answers with that one)
++	if (fullscreen && shmupx_borderless(machine()) && !IsIconic(platform_window()))
++		if (auto const nearest = monitor_from_rect(nullptr))
++			shmupx_set_monitor(nearest);
++
+ 	m_fullscreen = fullscreen;
+ 
+ 	// kill off the renderer

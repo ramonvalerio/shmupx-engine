@@ -8,6 +8,7 @@
 --   controls<TAB>TYPE=codes<TAB>...<TAB>chat=codes<TAB>voice=codes
 --                          new bindings; codes are MAME tokens separated by "|", a controller code
 --                          followed by "@<device id>". An empty list unbinds.
+--   SHMUPX {"ev":"monitor","text":"\\.\DISPLAY2"}  the game is now shown on another monitor
 --   display<TAB>monitor=\\.\DISPLAY2<TAB>mode=window|fullscreen
 --
 -- Online co-op chat: Space (or the chat button) opens it, Enter sends, Esc cancels. While it is open
@@ -217,6 +218,8 @@ return function(path, emit)
 	function overlay.update()
 		local typed = emu.shmupx_typed_text and emu.shmupx_typed_text() or ''
 		if silent then return end
+		local shown = emu.shmupx_shown_monitor and emu.shmupx_shown_monitor() or ''
+		if shown ~= '' then emit({ { 'ev', 'monitor' }, { 'text', shown } }) end
 		if closing then restore_keyboard() end
 		local settings = key_down(SETTINGS_KEY)
 		if settings and not settings_down then emit({ { 'ev', 'open_settings' } }) end
